@@ -12,7 +12,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -29,6 +29,8 @@ MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 3650
 VALID_TYPES = ("text", "image")
 SECONDS_PER_DAY = 86400.0
+IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff"}
+RECORD_MODES = ("all", "text", "image", "paused")
 
 
 def default_data_dir() -> Path:
@@ -53,10 +55,23 @@ class Settings:
 
     retention_days: int = DEFAULT_RETENTION_DAYS
     auto_start: bool = False
-    paused: bool = False
+    record_mode: str = "all"  # all=正常 / text=仅文字 / image=仅图片 / paused=完全暂停
+
+    @property
+    def paused(self) -> bool:
+        """兼容旧代码：完全暂停时返回 True。"""
+        return self.record_mode == "paused"
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self.record_mode = "paused" if value else "all"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "retention_days": self.retention_days,
+            "auto_start": self.auto_start,
+            "record_mode": self.record_mode,
+        }
 
     @classmethod
     def from_dict(cls, data: Optional[dict[str, Any]]) -> "Settings":
@@ -67,10 +82,14 @@ class Settings:
             days = DEFAULT_RETENTION_DAYS
         if not (MIN_RETENTION_DAYS <= days <= MAX_RETENTION_DAYS):
             days = DEFAULT_RETENTION_DAYS
+        mode = str(data.get("record_mode", "")).strip().lower()
+        if mode not in RECORD_MODES:
+            # 兼容旧版本：旧设置只有 paused 布尔值
+            mode = "paused" if bool(data.get("paused", False)) else "all"
         return cls(
             retention_days=days,
             auto_start=bool(data.get("auto_start", False)),
-            paused=bool(data.get("paused", False)),
+            record_mode=mode,
         )
 
 
@@ -153,19 +172,27 @@ class Storage:
         )
         return int(cur.lastrowid)
 
-    def add_image(self, png_bytes: bytes, now: Optional[float] = None) -> Optional[int]:
-        """新增图片记录，图片保存为 PNG 文件；重复内容只更新时间。"""
-        if not png_bytes:
+    def add_image(
+        self,
+        image_bytes: bytes,
+        now: Optional[float] = None,
+        extension: str = "png",
+    ) -> Optional[int]:
+        """新增图片记录；GIF 等格式保存原始字节，默认保存为 PNG；重复内容只更新时间。"""
+        if not image_bytes:
             return None
+        ext = str(extension).lower().lstrip(".") or "png"
+        if ext not in IMAGE_EXTENSIONS:
+            ext = "png"
         ts = time.time() if now is None else float(now)
-        digest = _bytes_hash(png_bytes)
+        digest = _bytes_hash(image_bytes)
         existing_id = self._find_id_by_hash(digest)
         if existing_id is not None:
             self._touch(existing_id, ts)
             return existing_id
-        filename = f"{uuid.uuid4().hex}.png"
+        filename = f"{uuid.uuid4().hex}.{ext}"
         image_file = self.images_dir / filename
-        image_file.write_bytes(png_bytes)
+        image_file.write_bytes(image_bytes)
         try:
             cur = self._execute(
                 "INSERT INTO items (type, content, content_hash, note, image_path, pinned, created_at, updated_at)"

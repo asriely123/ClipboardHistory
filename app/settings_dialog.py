@@ -54,8 +54,12 @@ class SettingsDialog(QDialog):
         self._auto_start_check = QCheckBox("开机自动启动")
         form.addRow("", self._auto_start_check)
 
-        self._pause_check = QCheckBox("暂停记录")
-        form.addRow("", self._pause_check)
+        self._record_combo = QComboBox()
+        self._record_combo.addItem("正常记录（文字+图片）", "all")
+        self._record_combo.addItem("仅记录文字", "text")
+        self._record_combo.addItem("仅记录图片", "image")
+        self._record_combo.addItem("完全暂停记录", "paused")
+        form.addRow("记录模式：", self._record_combo)
         layout.addLayout(form)
 
         hint = QLabel(f"数据保存在：{self._storage.data_dir}")
@@ -87,7 +91,9 @@ class SettingsDialog(QDialog):
             self._days_spin.setValue(days)
             self._days_spin.setEnabled(True)
         self._auto_start_check.setChecked(self._storage.settings.auto_start)
-        self._pause_check.setChecked(self._storage.settings.paused)
+        index = self._record_combo.findData(self._storage.settings.record_mode)
+        if index >= 0:
+            self._record_combo.setCurrentIndex(index)
 
     def _on_preset_changed(self) -> None:
         if self._preset_combo.currentData() == "custom":
@@ -109,7 +115,7 @@ class SettingsDialog(QDialog):
         settings = Settings(
             retention_days=self._selected_days(),
             auto_start=self._auto_start_check.isChecked(),
-            paused=self._pause_check.isChecked(),
+            record_mode=self._record_combo.currentData() or "all",
         )
         self._storage.save_settings(settings)
         if not autostart.set_enabled(settings.auto_start):

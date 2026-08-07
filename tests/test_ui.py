@@ -17,6 +17,8 @@ from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
 from app.storage import Storage
 
+GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+
 
 class UITestCase(unittest.TestCase):
     @classmethod
@@ -119,19 +121,37 @@ class UITestCase(unittest.TestCase):
 
     def test_preview_dialog_copy(self):
         item = self.storage.get_item(self.image_id)
-        pixmap = QPixmap(str(self.storage.images_dir / item["image_path"]))
+        image_path = self.storage.images_dir / item["image_path"]
         copied = []
 
         def on_copy():
-            self.app.clipboard().setPixmap(pixmap)
+            self.app.clipboard().setPixmap(QPixmap(str(image_path)))
             copied.append(True)
 
         self.app.clipboard().clear()
-        dialog = ImagePreviewDialog(pixmap, on_copy)
+        dialog = ImagePreviewDialog(image_path, on_copy)
         dialog._on_copy_clicked()
         self.assertEqual(copied, [True])
         self.assertFalse(self.app.clipboard().image().isNull())
         self.assertEqual(dialog._copy_btn.text(), "已复制 ✓")
+        dialog.close()
+
+    def test_gif_card_thumbnail_static_and_copy(self):
+        gif_id = self.storage.add_image(GIF_1PX, extension="gif")
+        self.window.refresh()
+        card = next(c for c in self.window._cards if c.item_id == gif_id)
+        self.assertFalse(card._thumbnail.pixmap().isNull())
+
+        self.app.clipboard().clear()
+        self.window._copy_item(gif_id)
+        self.assertTrue(self.app.clipboard().mimeData().hasFormat("image/gif"))
+
+    def test_gif_preview_uses_movie(self):
+        gif_id = self.storage.add_image(GIF_1PX, extension="gif")
+        item = self.storage.get_item(gif_id)
+        dialog = ImagePreviewDialog(self.storage.images_dir / item["image_path"], lambda: None)
+        self.assertIsNotNone(dialog._movie)
+        self.assertTrue(dialog._movie.isValid())
         dialog.close()
 
     def test_long_text_expand_collapse(self):
@@ -203,12 +223,19 @@ class UITestCase(unittest.TestCase):
             dialog = SettingsDialog(self.storage)
             dialog._preset_combo.setCurrentIndex(PRESETS.index(3))
             dialog._auto_start_check.setChecked(True)
-            dialog._pause_check.setChecked(True)
+            dialog._record_combo.setCurrentIndex(dialog._record_combo.findData("paused"))
             dialog._on_save()
         mock.assert_called_once_with(True)
         self.assertEqual(self.storage.settings.retention_days, 3)
         self.assertTrue(self.storage.settings.auto_start)
-        self.assertTrue(self.storage.settings.paused)
+        self.assertEqual(self.storage.settings.record_mode, "paused")
+
+    def test_record_mode_combo_saves_setting(self):
+        combo = self.window._record_combo
+        combo.setCurrentIndex(combo.findData("image"))
+        self.assertEqual(self.storage.settings.record_mode, "image")
+        combo.setCurrentIndex(combo.findData("paused"))
+        self.assertEqual(self.storage.settings.record_mode, "paused")
 
     def test_settings_dialog_custom_days(self):
         with patch("app.settings_dialog.autostart.set_enabled", return_value=True):

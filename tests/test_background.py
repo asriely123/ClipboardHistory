@@ -6,6 +6,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QBuffer, QIODevice, QMimeData, QUrl
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -13,6 +14,8 @@ from PySide6.QtWidgets import QApplication
 from app.clipboard_watcher import ClipboardWatcher
 from app.main_window import MainWindow
 from app.storage import Settings, Storage
+
+GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
 
 class BackgroundTestCase(unittest.TestCase):
@@ -48,6 +51,22 @@ class BackgroundTestCase(unittest.TestCase):
         self.watcher._on_clipboard_changed()
         QTest.qWait(100)
 
+    def _make_png(self) -> bytes:
+        image = QImage(20, 20, QImage.Format.Format_RGB32)
+        image.fill(QColor("blue"))
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+
+    def _copy_urls(self, paths) -> None:
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        self.app.clipboard().setMimeData(mime)
+        QTest.qWait(200)
+        self.watcher._on_clipboard_changed()
+        QTest.qWait(100)
+
     def test_text_copy_recorded(self):
         self._copy_text("后台测试文字")
         self.assertEqual(self.storage.count_items(), 1)
@@ -64,13 +83,53 @@ class BackgroundTestCase(unittest.TestCase):
         self.assertTrue(image_file.exists())
 
     def test_paused_skips_recording(self):
-        self.storage.save_settings(Settings(paused=True))
+        self.storage.save_settings(Settings(record_mode="paused"))
         self._copy_text("暂停时不记录")
         self.assertEqual(self.storage.count_items(), 0)
 
-        self.storage.save_settings(Settings(paused=False))
+        self.storage.save_settings(Settings(record_mode="all"))
         self._copy_text("恢复后记录")
         self.assertEqual(self.storage.count_items(), 1)
+
+    def test_text_only_mode(self):
+        self.storage.save_settings(Settings(record_mode="text"))
+        self._copy_text("仅文字模式")
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual(self.storage.get_items()[0]["type"], "text")
+
+        self._copy_image()
+        self.assertEqual(self.storage.count_items(), 1)
+
+    def test_image_only_mode(self):
+        self.storage.save_settings(Settings(record_mode="image"))
+        self._copy_image()
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual(self.storage.get_items()[0]["type"], "image")
+
+        self._copy_text("仅图片模式不记录文字")
+        self.assertEqual(self.storage.count_items(), 1)
+
+    def test_file_copy_records_image_ignores_other_files(self):
+        png_path = Path(self._tmp.name) / "test.png"
+        png_path.write_bytes(self._make_png())
+        txt_path = Path(self._tmp.name) / "note.txt"
+        txt_path.write_text("hello", encoding="utf-8")
+        self._copy_urls([png_path, txt_path])
+
+        items = self.storage.get_items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["type"], "image")
+        self.assertIsNone(items[0]["content"])
+        self.assertFalse(any("note.txt" in (r["content"] or "") for r in self.storage.get_items(search="")))
+
+    def test_gif_file_recorded_as_image(self):
+        gif_path = Path(self._tmp.name) / "anim.gif"
+        gif_path.write_bytes(GIF_1PX)
+        self._copy_urls([gif_path])
+        items = self.storage.get_items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["type"], "image")
+        self.assertTrue(items[0]["image_path"].endswith(".gif"))
 
     def test_duplicate_via_watcher(self):
         self._copy_text("同一内容")

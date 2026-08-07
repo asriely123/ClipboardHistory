@@ -1,8 +1,9 @@
-"""图片预览窗口：大图显示、复制、关闭。"""
+"""图片预览窗口：静态图与 GIF 动图，提供复制与关闭。"""
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QMovie, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 MAX_PREVIEW_WIDTH = 900
@@ -10,12 +11,14 @@ MAX_PREVIEW_HEIGHT_RATIO = 0.8
 
 
 class ImagePreviewDialog(QDialog):
-    """以较大尺寸显示图片，并提供复制与关闭。"""
+    """以较大尺寸显示图片；GIF 文件打开后自动播放动图。"""
 
-    def __init__(self, pixmap: QPixmap, on_copy: Callable[[], None], parent=None):
+    def __init__(self, image_path: Path, on_copy: Callable[[], None], parent=None):
         super().__init__(parent)
         self._on_copy = on_copy
-        self.setWindowTitle("图片预览")
+        self._movie: QMovie | None = None
+        is_gif = image_path.suffix.lower() == ".gif"
+        self.setWindowTitle("GIF 动图预览" if is_gif else "图片预览")
         self.setModal(True)
 
         layout = QVBoxLayout(self)
@@ -24,8 +27,18 @@ class ImagePreviewDialog(QDialog):
 
         self._image_label = QLabel()
         self._image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._image_label.setPixmap(self._scaled_pixmap(pixmap))
         layout.addWidget(self._image_label)
+
+        if is_gif:
+            self._movie = QMovie(str(image_path))
+            source = QPixmap(str(image_path))
+            size = source.size() if not source.isNull() else QSize(320, 240)
+            self._image_label.setFixedSize(self._scaled_size(size))
+            self._image_label.setScaledContents(True)
+            self._image_label.setMovie(self._movie)
+            self._movie.start()
+        else:
+            self._image_label.setPixmap(self._scaled_pixmap(QPixmap(str(image_path))))
 
         buttons = QHBoxLayout()
         self._copy_btn = QPushButton("复制")
@@ -42,14 +55,22 @@ class ImagePreviewDialog(QDialog):
         self._copy_timer.setSingleShot(True)
         self._copy_timer.timeout.connect(self._reset_copy_btn)
 
-    def _scaled_pixmap(self, pixmap: QPixmap) -> QPixmap:
+    def _max_size(self) -> QSize:
         screen = self.screen() or QApplication.primaryScreen()
         available = screen.availableGeometry()
         max_w = min(MAX_PREVIEW_WIDTH, available.width() - 80)
         max_h = int(available.height() * MAX_PREVIEW_HEIGHT_RATIO) - 80
+        return QSize(max_w, max_h)
+
+    def _scaled_size(self, source: QSize) -> QSize:
+        limit = self._max_size()
+        if source.width() <= 0 or source.height() <= 0:
+            return limit
+        return source.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _scaled_pixmap(self, pixmap: QPixmap) -> QPixmap:
         return pixmap.scaled(
-            max_w,
-            max_h,
+            self._scaled_size(pixmap.size()),
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -61,3 +82,9 @@ class ImagePreviewDialog(QDialog):
 
     def _reset_copy_btn(self) -> None:
         self._copy_btn.setText("复制")
+
+    def closeEvent(self, event) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+            self._movie.setFileName("")
+        super().closeEvent(event)

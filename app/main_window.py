@@ -1,5 +1,5 @@
 """主窗口：淡蓝色卡片界面、搜索筛选、置顶删除、图片备注、设置入口。"""
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,7 +27,7 @@ from app.utils import format_time
 class MainWindow(QMainWindow):
     """历史剪贴板主窗口。"""
 
-    pause_changed = Signal(bool)
+    record_mode_changed = Signal(str)
 
     def __init__(self, storage: Storage):
         super().__init__()
@@ -67,12 +67,14 @@ class MainWindow(QMainWindow):
         self._type_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self._type_combo)
 
-        self._pause_btn = QPushButton("暂停记录")
-        self._pause_btn.setObjectName("pause_btn")
-        self._pause_btn.setCheckable(True)
-        self._pause_btn.setFixedHeight(36)
-        self._pause_btn.toggled.connect(self._on_pause_toggled)
-        top.addWidget(self._pause_btn)
+        self._record_combo = QComboBox()
+        self._record_combo.addItem("正常记录", "all")
+        self._record_combo.addItem("仅记录文字", "text")
+        self._record_combo.addItem("仅记录图片", "image")
+        self._record_combo.addItem("暂停记录", "paused")
+        self._record_combo.setFixedHeight(36)
+        self._record_combo.currentIndexChanged.connect(self._on_record_mode_changed)
+        top.addWidget(self._record_combo)
 
         self._multi_btn = QPushButton("多选")
         self._multi_btn.setCheckable(True)
@@ -194,11 +196,20 @@ class MainWindow(QMainWindow):
             clipboard.setText(item["content"] or "")
             self.show_toast("已复制")
         else:
-            pixmap = QPixmap(str(self._storage.images_dir / item["image_path"]))
-            if pixmap.isNull():
+            image_path = self._storage.images_dir / item["image_path"]
+            if not image_path.is_file():
                 self.show_toast("图片文件不存在")
                 return
-            clipboard.setPixmap(pixmap)
+            if image_path.suffix.lower() == ".gif":
+                mime = QMimeData()
+                mime.setData("image/gif", image_path.read_bytes())
+                clipboard.setMimeData(mime)
+            else:
+                pixmap = QPixmap(str(image_path))
+                if pixmap.isNull():
+                    self.show_toast("图片文件不存在")
+                    return
+                clipboard.setPixmap(pixmap)
             self.show_toast("已复制")
 
     def _toggle_pin(self, item_id: int) -> None:
@@ -320,11 +331,11 @@ class MainWindow(QMainWindow):
         item = self._storage.get_item(item_id)
         if not item:
             return
-        pixmap = QPixmap(str(self._storage.images_dir / item["image_path"]))
-        if pixmap.isNull():
+        image_path = self._storage.images_dir / item["image_path"]
+        if not image_path.is_file():
             self.show_toast("图片文件不存在")
             return
-        dialog = ImagePreviewDialog(pixmap, lambda: self._copy_item(item_id), self)
+        dialog = ImagePreviewDialog(image_path, lambda: self._copy_item(item_id), self)
         dialog.exec()
 
     def _open_settings(self) -> None:
@@ -333,33 +344,30 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _on_settings_saved(self) -> None:
-        self._update_pause_ui()
-        self.pause_changed.emit(self._storage.settings.paused)
+        self._update_record_ui()
+        self.record_mode_changed.emit(self._storage.settings.record_mode)
         self.refresh()
 
-    def _on_pause_toggled(self, checked: bool) -> None:
+    def _on_record_mode_changed(self) -> None:
         settings = self._storage.settings
-        settings.paused = bool(checked)
+        settings.record_mode = self._record_combo.currentData() or "all"
         self._storage.save_settings(settings)
-        self._update_pause_ui()
-        self.pause_changed.emit(settings.paused)
+        self.record_mode_changed.emit(settings.record_mode)
 
-    def _update_pause_ui(self) -> None:
-        paused = self._storage.settings.paused
-        self._pause_btn.blockSignals(True)
-        self._pause_btn.setChecked(paused)
-        self._pause_btn.blockSignals(False)
-        self._pause_btn.setText("已暂停" if paused else "暂停记录")
-        self._pause_btn.setProperty("paused", paused)
-        self._pause_btn.style().unpolish(self._pause_btn)
-        self._pause_btn.style().polish(self._pause_btn)
+    def _update_record_ui(self) -> None:
+        mode = self._storage.settings.record_mode
+        self._record_combo.blockSignals(True)
+        index = self._record_combo.findData(mode)
+        if index >= 0:
+            self._record_combo.setCurrentIndex(index)
+        self._record_combo.blockSignals(False)
 
-    def set_pause_checked(self, checked: bool) -> None:
+    def set_record_mode(self, mode: str) -> None:
         settings = self._storage.settings
-        if settings.paused != bool(checked):
-            settings.paused = bool(checked)
+        if settings.record_mode != mode:
+            settings.record_mode = mode
             self._storage.save_settings(settings)
-        self._update_pause_ui()
+        self._update_record_ui()
 
     def show_and_raise(self) -> None:
         self.show()

@@ -41,8 +41,8 @@ def main() -> int:
     tray = TrayIcon(icon, window, storage)
     tray.show()
 
-    window.pause_changed.connect(tray.set_pause_checked)
-    tray.pause_changed.connect(window.set_pause_checked)
+    window.record_mode_changed.connect(tray.set_record_mode)
+    tray.record_mode_changed.connect(window.set_record_mode)
     watcher.record_added.connect(window.refresh)
 
     hotkey = HotkeyManager()

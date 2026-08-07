@@ -181,12 +181,21 @@ class StorageTestCase(unittest.TestCase):
     # ---------- 设置 ----------
 
     def test_settings_roundtrip(self):
-        custom = Settings(retention_days=7, auto_start=True, paused=True)
+        custom = Settings(retention_days=7, auto_start=True, record_mode="paused")
         self.storage.save_settings(custom)
         reloaded = Storage(self.data_dir).settings
         self.assertEqual(reloaded.retention_days, 7)
         self.assertTrue(reloaded.auto_start)
+        self.assertEqual(reloaded.record_mode, "paused")
         self.assertTrue(reloaded.paused)
+
+    def test_settings_legacy_paused_migrates(self):
+        (self.data_dir / "settings.json").write_text(
+            json.dumps({"retention_days": 5, "auto_start": False, "paused": True}),
+            encoding="utf-8",
+        )
+        settings = Storage(self.data_dir).settings
+        self.assertEqual(settings.record_mode, "paused")
 
     def test_settings_invalid_values_fall_back(self):
         (self.data_dir / "settings.json").write_text(
@@ -195,12 +204,25 @@ class StorageTestCase(unittest.TestCase):
         )
         settings = Storage(self.data_dir).settings
         self.assertEqual(settings.retention_days, DEFAULT_RETENTION_DAYS)
+        self.assertEqual(settings.record_mode, "all")
 
     def test_settings_bad_json_falls_back(self):
         (self.data_dir / "settings.json").write_text("{bad json", encoding="utf-8")
         settings = Storage(self.data_dir).settings
         self.assertEqual(settings.retention_days, DEFAULT_RETENTION_DAYS)
         self.assertFalse(settings.auto_start)
+        self.assertEqual(settings.record_mode, "all")
+
+    def test_add_image_with_extension(self):
+        item_id = self.storage.add_image(b"gif-data", extension="gif")
+        item = self.storage.get_item(item_id)
+        self.assertTrue(item["image_path"].endswith(".gif"))
+        self.assertTrue((self.storage.images_dir / item["image_path"]).exists())
+
+    def test_add_image_invalid_extension_falls_back_to_png(self):
+        item_id = self.storage.add_image(b"weird-data", extension="exe")
+        item = self.storage.get_item(item_id)
+        self.assertTrue(item["image_path"].endswith(".png"))
 
 
 if __name__ == "__main__":

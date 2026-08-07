@@ -106,9 +106,19 @@ class CardWidget(QFrame):
                 self._expand_btn.clicked.connect(self._toggle_expand)
                 content_box.addWidget(self._expand_btn, 0, Qt.AlignmentFlag.AlignLeft)
         else:
+            title_row = QHBoxLayout()
+            title_row.setSpacing(6)
             image_title = QLabel("图片")
             image_title.setStyleSheet("font-weight:bold;")
-            content_box.addWidget(image_title)
+            title_row.addWidget(image_title)
+            if str(item.get("image_path") or "").lower().endswith(".gif"):
+                gif_badge = QLabel("GIF")
+                gif_badge.setStyleSheet(
+                    "background:#4A90D9; color:white; border-radius:4px; padding:1px 6px; font-size:11px;"
+                )
+                title_row.addWidget(gif_badge)
+            title_row.addStretch(1)
+            content_box.addLayout(title_row)
         if item["note"]:
             note_label = QLabel(f"备注：{item['note']}")
             note_label.setWordWrap(True)
