@@ -1,0 +1,122 @@
+"""阶段 3 界面测试（无窗口环境运行）。"""
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QApplication, QInputDialog
+
+from app.main_window import MainWindow
+from app.settings_dialog import PRESETS, SettingsDialog
+from app.storage import Storage
+
+
+class UITestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.storage = Storage(self._tmp.name)
+        self.text_id = self.storage.add_text("苹果香蕉", now=100.0)
+        self.text2_id = self.storage.add_text("会议记录", now=200.0)
+        self.image_id = self.storage.add_image(self._make_png(), now=300.0)
+        self.storage.set_note(self.image_id, "截图备注")
+        self.window = MainWindow(self.storage)
+
+    def tearDown(self):
+        self.window._allow_quit = True
+        self.window.close()
+        QApplication.processEvents()
+        self._tmp.cleanup()
+
+    def _make_png(self) -> bytes:
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(QColor("#4A90D9"))
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+
+    def test_cards_render_all(self):
+        self.assertEqual(len(self.window._cards), 3)
+
+    def test_search_filters(self):
+        self.window._search_edit.setText("苹果")
+        self.assertEqual(len(self.window._cards), 1)
+        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+
+        self.window._search_edit.setText("截图")
+        self.assertEqual(len(self.window._cards), 1)
+        self.assertEqual(self.window._cards[0].item_id, self.image_id)
+
+        self.window._search_edit.clear()
+        self.assertEqual(len(self.window._cards), 3)
+
+    def test_type_filter(self):
+        combo = self.window._type_combo
+        combo.setCurrentIndex(1)  # 文字
+        self.assertEqual(len(self.window._cards), 2)
+        combo.setCurrentIndex(2)  # 图片
+        self.assertEqual(len(self.window._cards), 1)
+        combo.setCurrentIndex(0)  # 全部
+        self.assertEqual(len(self.window._cards), 3)
+
+    def test_copy_text_to_clipboard(self):
+        self.window._copy_item(self.text_id)
+        self.assertEqual(self.app.clipboard().text(), "苹果香蕉")
+
+    def test_copy_image_to_clipboard(self):
+        self.window._copy_item(self.image_id)
+        self.assertFalse(self.app.clipboard().image().isNull())
+
+    def test_pin_moves_card_to_top(self):
+        self.window._toggle_pin(self.text_id)
+        self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
+        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+
+    def test_delete_after_confirm(self):
+        with patch.object(MainWindow, "_confirm_delete", return_value=True):
+            self.window._request_delete(self.text_id)
+        self.assertIsNone(self.storage.get_item(self.text_id))
+        self.assertEqual(len(self.window._cards), 2)
+
+    def test_delete_cancel_keeps_item(self):
+        with patch.object(MainWindow, "_confirm_delete", return_value=False):
+            self.window._request_delete(self.text_id)
+        self.assertIsNotNone(self.storage.get_item(self.text_id))
+        self.assertEqual(len(self.window._cards), 3)
+
+    def test_edit_note(self):
+        with patch.object(QInputDialog, "getText", return_value=("新备注", True)):
+            self.window._edit_note(self.image_id)
+        self.assertEqual(self.storage.get_item(self.image_id)["note"], "新备注")
+
+    def test_settings_dialog_save(self):
+        with patch("app.settings_dialog.autostart.set_enabled", return_value=True) as mock:
+            dialog = SettingsDialog(self.storage)
+            dialog._preset_combo.setCurrentIndex(PRESETS.index(3))
+            dialog._auto_start_check.setChecked(True)
+            dialog._pause_check.setChecked(True)
+            dialog._on_save()
+        mock.assert_called_once_with(True)
+        self.assertEqual(self.storage.settings.retention_days, 3)
+        self.assertTrue(self.storage.settings.auto_start)
+        self.assertTrue(self.storage.settings.paused)
+
+    def test_settings_dialog_custom_days(self):
+        with patch("app.settings_dialog.autostart.set_enabled", return_value=True):
+            dialog = SettingsDialog(self.storage)
+            dialog._preset_combo.setCurrentIndex(len(PRESETS))  # 自定义…
+            dialog._days_spin.setValue(9)
+            dialog._on_save()
+        self.assertEqual(self.storage.settings.retention_days, 9)
+
+
+if __name__ == "__main__":
+    unittest.main()

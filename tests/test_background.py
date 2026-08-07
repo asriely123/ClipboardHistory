@@ -26,6 +26,11 @@ class BackgroundTestCase(unittest.TestCase):
         self.watcher = ClipboardWatcher(self.storage)
 
     def tearDown(self):
+        try:
+            self.watcher._clipboard.dataChanged.disconnect(self.watcher._on_clipboard_changed)
+        except (RuntimeError, TypeError):
+            pass
+        QApplication.processEvents()
         self._tmp.cleanup()
 
     def _copy_text(self, text: str) -> None:
@@ -75,9 +80,9 @@ class BackgroundTestCase(unittest.TestCase):
     def test_main_window_smoke(self):
         self.storage.add_text("窗口显示测试")
         window = MainWindow(self.storage)
-        self.assertEqual(window._list.count(), 1)
+        self.assertEqual(len(window._cards), 1)
         window.refresh()
-        self.assertEqual(window._list.count(), 1)
+        self.assertEqual(len(window._cards), 1)
         window._allow_quit = True
         window.close()
 

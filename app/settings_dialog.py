@@ -1,0 +1,108 @@
+"""设置窗口：保留天数、开机自启、暂停记录。"""
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+)
+
+from app import autostart
+from app.storage import Settings, Storage
+
+PRESETS = (1, 3, 5, 7, 30)
+
+
+class SettingsDialog(QDialog):
+    """设置窗口。"""
+
+    settings_saved = Signal()
+
+    def __init__(self, storage: Storage, parent=None):
+        super().__init__(parent)
+        self._storage = storage
+        self.setWindowTitle("设置")
+        self.setModal(True)
+        self.resize(420, 320)
+        self._build_ui()
+        self._load_current()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        self._preset_combo = QComboBox()
+        for days in PRESETS:
+            self._preset_combo.addItem(f"{days} 天", days)
+        self._preset_combo.addItem("自定义…", "custom")
+        form.addRow("保留天数：", self._preset_combo)
+
+        self._days_spin = QSpinBox()
+        self._days_spin.setRange(1, 3650)
+        self._days_spin.setSuffix(" 天")
+        self._days_spin.setEnabled(False)
+        form.addRow("自定义天数：", self._days_spin)
+
+        self._auto_start_check = QCheckBox("开机自动启动")
+        form.addRow("", self._auto_start_check)
+
+        self._pause_check = QCheckBox("暂停记录")
+        form.addRow("", self._pause_check)
+        layout.addLayout(form)
+
+        hint = QLabel(f"数据保存在：{self._storage.data_dir}")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#6B7280; font-size:12px;")
+        layout.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        save_btn = QPushButton("保存")
+        save_btn.setObjectName("primary")
+        cancel_btn = QPushButton("取消")
+        buttons.addStretch(1)
+        buttons.addWidget(cancel_btn)
+        buttons.addWidget(save_btn)
+        layout.addLayout(buttons)
+
+        self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        save_btn.clicked.connect(self._on_save)
+        cancel_btn.clicked.connect(self.reject)
+
+    def _load_current(self) -> None:
+        days = self._storage.settings.retention_days
+        if days in PRESETS:
+            self._preset_combo.setCurrentIndex(PRESETS.index(days))
+        else:
+            self._preset_combo.setCurrentIndex(len(PRESETS))
+            self._days_spin.setValue(days)
+            self._days_spin.setEnabled(True)
+        self._auto_start_check.setChecked(self._storage.settings.auto_start)
+        self._pause_check.setChecked(self._storage.settings.paused)
+
+    def _on_preset_changed(self) -> None:
+        self._days_spin.setEnabled(self._preset_combo.currentData() == "custom")
+
+    def _selected_days(self) -> int:
+        data = self._preset_combo.currentData()
+        if data == "custom":
+            return self._days_spin.value()
+        return int(data)
+
+    def _on_save(self) -> None:
+        settings = Settings(
+            retention_days=self._selected_days(),
+            auto_start=self._auto_start_check.isChecked(),
+            paused=self._pause_check.isChecked(),
+        )
+        self._storage.save_settings(settings)
+        if not autostart.set_enabled(settings.auto_start):
+            QMessageBox.warning(self, "提示", "开机自启设置失败，请稍后重试。")
+        self.settings_saved.emit()
+        self.accept()

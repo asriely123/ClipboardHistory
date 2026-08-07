@@ -1,5 +1,10 @@
 """程序入口：初始化存储、剪贴板监听、托盘、快捷键与主窗口。"""
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -8,6 +13,7 @@ from app.hotkey import HotkeyManager
 from app.icons import make_app_icon
 from app.main_window import MainWindow
 from app.storage import Storage, configure_logging
+from app.theme import APP_QSS
 from app.tray import TrayIcon
 
 
@@ -16,6 +22,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("历史剪贴板")
     app.setQuitOnLastWindowClosed(False)
+    app.setStyleSheet(APP_QSS)
     icon = make_app_icon()
     app.setWindowIcon(icon)
 
