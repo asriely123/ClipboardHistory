@@ -78,6 +78,12 @@ class UITestCase(unittest.TestCase):
         self.window._copy_item(self.image_id)
         self.assertFalse(self.app.clipboard().image().isNull())
 
+    def test_card_click_does_not_copy(self):
+        self.app.clipboard().setText("剪贴板原内容")
+        text_card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        QTest.mouseClick(text_card, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.app.clipboard().text(), "剪贴板原内容")
+
     def test_pin_moves_card_to_top(self):
         self.window._toggle_pin(self.text_id)
         self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
@@ -149,6 +155,48 @@ class UITestCase(unittest.TestCase):
     def test_short_text_has_no_expand_button(self):
         card = next(c for c in self.window._cards if c.item_id == self.text_id)
         self.assertIsNone(card._expand_btn)
+
+    def test_multi_select_and_batch_delete(self):
+        self.window._set_multi_mode(True)
+        self.window._on_card_clicked(self.text_id, False)
+        self.window._on_card_clicked(self.image_id, False)
+        self.assertEqual(self.window._selection, {self.text_id, self.image_id})
+        self.assertEqual(self.window._selection_label.text(), "已选 2 项")
+
+        with patch.object(MainWindow, "_confirm_delete_batch", return_value=True):
+            self.window._delete_selected()
+        self.assertIsNone(self.storage.get_item(self.text_id))
+        self.assertIsNone(self.storage.get_item(self.image_id))
+        self.assertIsNotNone(self.storage.get_item(self.text2_id))
+        self.assertEqual(self.window._selection, set())
+
+    def test_shift_select_range(self):
+        self.window._set_multi_mode(True)
+        # 列表顺序（时间倒序）：图片(300) -> 会议记录(200) -> 苹果香蕉(100)
+        self.window._on_card_clicked(self.text_id, False)  # 锚点：苹果香蕉
+        self.window._on_card_clicked(self.image_id, True)  # Shift 点击图片
+        self.assertEqual(self.window._selection, {self.text_id, self.text2_id, self.image_id})
+
+    def test_multi_mode_checkbox_visibility(self):
+        self.window._set_multi_mode(True)
+        card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        self.assertFalse(card._checkbox.isHidden())
+        self.window._set_multi_mode(False)
+        self.assertTrue(card._checkbox.isHidden())
+
+    def test_settings_custom_days_spin_empty_when_preset(self):
+        dialog = SettingsDialog(self.storage)
+        self.assertFalse(dialog._days_spin.isEnabled())
+        self.assertEqual(dialog._days_spin.value(), 0)
+        self.assertEqual(dialog._days_spin.text().strip(), "")
+
+        dialog._preset_combo.setCurrentIndex(len(PRESETS))  # 自定义…
+        self.assertTrue(dialog._days_spin.isEnabled())
+        self.assertGreater(dialog._days_spin.value(), 0)
+
+        dialog._preset_combo.setCurrentIndex(PRESETS.index(3))  # 回到预设
+        self.assertFalse(dialog._days_spin.isEnabled())
+        self.assertEqual(dialog._days_spin.value(), 0)
 
     def test_settings_dialog_save(self):
         with patch("app.settings_dialog.autostart.set_enabled", return_value=True) as mock:

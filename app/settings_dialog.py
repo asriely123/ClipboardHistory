@@ -45,7 +45,8 @@ class SettingsDialog(QDialog):
         form.addRow("保留天数：", self._preset_combo)
 
         self._days_spin = QSpinBox()
-        self._days_spin.setRange(1, 3650)
+        self._days_spin.setRange(0, 3650)
+        self._days_spin.setSpecialValueText(" ")  # 非自定义时显示为空（Qt 要求非空才生效）
         self._days_spin.setSuffix(" 天")
         self._days_spin.setEnabled(False)
         form.addRow("自定义天数：", self._days_spin)
@@ -79,6 +80,8 @@ class SettingsDialog(QDialog):
         days = self._storage.settings.retention_days
         if days in PRESETS:
             self._preset_combo.setCurrentIndex(PRESETS.index(days))
+            self._days_spin.setValue(0)
+            self._days_spin.setEnabled(False)
         else:
             self._preset_combo.setCurrentIndex(len(PRESETS))
             self._days_spin.setValue(days)
@@ -87,7 +90,14 @@ class SettingsDialog(QDialog):
         self._pause_check.setChecked(self._storage.settings.paused)
 
     def _on_preset_changed(self) -> None:
-        self._days_spin.setEnabled(self._preset_combo.currentData() == "custom")
+        if self._preset_combo.currentData() == "custom":
+            if self._days_spin.value() == 0:
+                current = self._storage.settings.retention_days
+                self._days_spin.setValue(max(current, 1))
+            self._days_spin.setEnabled(True)
+        else:
+            self._days_spin.setValue(0)
+            self._days_spin.setEnabled(False)
 
     def _selected_days(self) -> int:
         data = self._preset_combo.currentData()

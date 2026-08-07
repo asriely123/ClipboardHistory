@@ -95,12 +95,21 @@ QSpinBox {{
     border-radius: 8px;
     padding: 5px 8px;
 }}
+QSpinBox:disabled {{
+    background: #F3F4F6;
+    color: #9CA3AF;
+    border-color: #E5E7EB;
+}}
 QFrame#card {{
     background: {COLORS['card']};
     border: 1px solid {COLORS['border']};
     border-radius: 10px;
 }}
 QFrame#card:hover {{ border-color: {COLORS['accent']}; }}
+QFrame#card[selected="true"] {{
+    border: 2px solid {COLORS['accent']};
+    background: #F0F7FE;
+}}
 QLabel#type_badge {{
     background: #E3F0FB;
     color: {COLORS['accent']};

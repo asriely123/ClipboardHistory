@@ -248,6 +248,21 @@ class Storage:
             self._remove_image_file(image_path)
         return True
 
+    def delete_items(self, item_ids: Sequence[int]) -> int:
+        """批量删除记录并清理图片文件，返回删除数量。"""
+        ids = [int(i) for i in item_ids]
+        if not ids:
+            return 0
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self._fetch(f"SELECT id, image_path FROM items WHERE id IN ({placeholders})", ids)
+        if not rows:
+            return 0
+        self._execute(f"DELETE FROM items WHERE id IN ({placeholders})", ids)
+        for row in rows:
+            if row["image_path"]:
+                self._remove_image_file(row["image_path"])
+        return len(rows)
+
     def cleanup_expired(self, now: Optional[float] = None) -> int:
         """删除超过保留天数的记录并清理对应图片文件，返回删除数量。"""
         ts = time.time() if now is None else float(now)

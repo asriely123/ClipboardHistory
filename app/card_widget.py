@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from app.utils import format_time
 
@@ -34,6 +34,8 @@ class CardWidget(QFrame):
     delete_requested = Signal(int)
     note_requested = Signal(int)
     image_preview_requested = Signal(int)
+    card_clicked = Signal(int, bool)
+    selection_changed = Signal(int, bool)
 
     def __init__(self, item: dict, images_dir: Path, parent=None):
         super().__init__(parent)
@@ -42,12 +44,23 @@ class CardWidget(QFrame):
         self._expand_btn = None
         self._thumbnail = None
         self._preview = None
+        self._checkbox = None
+        self._selected = False
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(12)
+
+        # 多选勾选框（默认隐藏）
+        self._checkbox = QCheckBox()
+        self._checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._checkbox.toggled.connect(
+            lambda checked: self.selection_changed.emit(self.item_id, bool(checked))
+        )
+        self._checkbox.hide()
+        layout.addWidget(self._checkbox, 0, Qt.AlignmentFlag.AlignTop)
 
         # 类型图标或图片缩略图
         if item["type"] == "image":
@@ -155,7 +168,26 @@ class CardWidget(QFrame):
             self._preview.setMaximumHeight(64)
             self._expand_btn.setText("展开")
 
+    def set_selection_mode(self, enabled: bool) -> None:
+        """多选模式下显示勾选框。"""
+        if self._checkbox is not None:
+            self._checkbox.setVisible(bool(enabled))
+
+    def set_selected(self, checked: bool) -> None:
+        """设置勾选状态，并同步卡片高亮样式。"""
+        self._selected = bool(checked)
+        if self._checkbox is not None:
+            self._checkbox.blockSignals(True)
+            self._checkbox.setChecked(self._selected)
+            self._checkbox.blockSignals(False)
+        self.setProperty("selected", self._selected)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.copy_requested.emit(self.item_id)
+            shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self.card_clicked.emit(self.item_id, shift_held)
+            event.accept()
+            return
         super().mousePressEvent(event)

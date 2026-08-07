@@ -34,6 +34,9 @@ class MainWindow(QMainWindow):
         self._storage = storage
         self._allow_quit = False
         self._cards: list[QWidget] = []
+        self._multi_mode = False
+        self._selection: set[int] = set()
+        self._anchor_idx: int | None = None
         self.setWindowTitle("历史剪贴板")
         self.resize(820, 640)
         self._build_ui()
@@ -71,11 +74,36 @@ class MainWindow(QMainWindow):
         self._pause_btn.toggled.connect(self._on_pause_toggled)
         top.addWidget(self._pause_btn)
 
+        self._multi_btn = QPushButton("多选")
+        self._multi_btn.setCheckable(True)
+        self._multi_btn.setFixedHeight(36)
+        self._multi_btn.toggled.connect(self._on_multi_toggled)
+        top.addWidget(self._multi_btn)
+
         settings_btn = QPushButton("设置")
         settings_btn.setFixedHeight(36)
         settings_btn.clicked.connect(self._open_settings)
         top.addWidget(settings_btn)
         layout.addLayout(top)
+
+        self._selection_bar = QWidget()
+        selection_layout = QHBoxLayout(self._selection_bar)
+        selection_layout.setContentsMargins(2, 0, 2, 0)
+        self._selection_label = QLabel("已选 0 项")
+        self._selection_label.setStyleSheet("color:#4A90D9; font-weight:bold;")
+        self._delete_selected_btn = QPushButton("删除所选")
+        self._delete_selected_btn.setObjectName("danger")
+        self._delete_selected_btn.setEnabled(False)
+        self._delete_selected_btn.clicked.connect(self._delete_selected)
+        self._exit_multi_btn = QPushButton("退出多选")
+        self._exit_multi_btn.setObjectName("secondary")
+        self._exit_multi_btn.clicked.connect(lambda: self._set_multi_mode(False))
+        selection_layout.addWidget(self._selection_label)
+        selection_layout.addStretch(1)
+        selection_layout.addWidget(self._delete_selected_btn)
+        selection_layout.addWidget(self._exit_multi_btn)
+        self._selection_bar.hide()
+        layout.addWidget(self._selection_bar)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -132,6 +160,10 @@ class MainWindow(QMainWindow):
                 card.delete_requested.connect(self._request_delete)
                 card.note_requested.connect(self._edit_note)
                 card.image_preview_requested.connect(self._show_image_preview)
+                card.card_clicked.connect(self._on_card_clicked)
+                card.selection_changed.connect(self._on_selection_changed)
+                card.set_selection_mode(self._multi_mode)
+                card.set_selected(card.item_id in self._selection)
                 self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
                 self._cards.append(card)
 
@@ -180,18 +212,95 @@ class MainWindow(QMainWindow):
         if not self._confirm_delete():
             return
         self._storage.delete_item(item_id)
+        self._selection.discard(item_id)
         self.show_toast("已删除")
         self.refresh()
 
     def _confirm_delete(self) -> bool:
+        return self._confirm_delete_dialog("确定删除这条记录吗？删除后无法恢复。")
+
+    def _confirm_delete_dialog(self, text: str, title: str = "删除确认") -> bool:
         box = QMessageBox(self)
-        box.setWindowTitle("删除确认")
-        box.setText("确定删除这条记录吗？删除后无法恢复。")
+        box.setWindowTitle(title)
+        box.setText(text)
         box.setIcon(QMessageBox.Icon.Warning)
         yes_btn = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         return box.clickedButton() is yes_btn
+
+    # ---------- 多选与批量删除 ----------
+
+    def _on_multi_toggled(self, checked: bool) -> None:
+        self._set_multi_mode(bool(checked))
+
+    def _set_multi_mode(self, enabled: bool) -> None:
+        self._multi_mode = bool(enabled)
+        self._multi_btn.blockSignals(True)
+        self._multi_btn.setChecked(self._multi_mode)
+        self._multi_btn.blockSignals(False)
+        self._multi_btn.setText("退出多选" if self._multi_mode else "多选")
+        self._selection_bar.setVisible(self._multi_mode)
+        self._selection.clear()
+        self._anchor_idx = None
+        self._apply_selection_ui()
+
+    def _on_card_clicked(self, item_id: int, shift_held: bool) -> None:
+        if not self._multi_mode:
+            return
+        order = [card.item_id for card in self._cards if isinstance(card, CardWidget)]
+        if item_id not in order:
+            return
+        idx = order.index(item_id)
+        if shift_held and self._anchor_idx is not None:
+            lo, hi = sorted((self._anchor_idx, idx))
+            self._selection.update(order[lo : hi + 1])
+        else:
+            if item_id in self._selection:
+                self._selection.discard(item_id)
+            else:
+                self._selection.add(item_id)
+            self._anchor_idx = idx
+        self._apply_selection_ui()
+
+    def _on_selection_changed(self, item_id: int, checked: bool) -> None:
+        if not self._multi_mode:
+            return
+        if checked:
+            self._selection.add(item_id)
+            order = [card.item_id for card in self._cards if isinstance(card, CardWidget)]
+            if item_id in order:
+                self._anchor_idx = order.index(item_id)
+        else:
+            self._selection.discard(item_id)
+        self._apply_selection_ui()
+
+    def _apply_selection_ui(self) -> None:
+        for card in self._cards:
+            if isinstance(card, CardWidget):
+                card.set_selection_mode(self._multi_mode)
+                card.set_selected(card.item_id in self._selection)
+        count = len(self._selection)
+        self._selection_label.setText(f"已选 {count} 项")
+        self._delete_selected_btn.setEnabled(count > 0)
+
+    def _delete_selected(self) -> None:
+        if not self._selection:
+            return
+        count = len(self._selection)
+        if not self._confirm_delete_batch(count):
+            return
+        self._storage.delete_items(list(self._selection))
+        self._selection.clear()
+        self._anchor_idx = None
+        self.show_toast(f"已删除 {count} 条记录")
+        self.refresh()
+
+    def _confirm_delete_batch(self, count: int) -> bool:
+        return self._confirm_delete_dialog(
+            f"确定删除选中的 {count} 条记录吗？删除后无法恢复。",
+            "批量删除确认",
+        )
 
     def _edit_note(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)

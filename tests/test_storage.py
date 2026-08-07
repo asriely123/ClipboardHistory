@@ -143,6 +143,17 @@ class StorageTestCase(unittest.TestCase):
         self.assertFalse(image_file.exists())
         self.assertEqual(self.storage.count_items(), 0)
 
+    def test_delete_items_batch(self):
+        id1 = self.storage.add_text("批量一")
+        id2 = self.storage.add_image(b"batch-image")
+        id3 = self.storage.add_text("保留")
+        self.assertEqual(self.storage.delete_items([id1, id2]), 2)
+        self.assertIsNone(self.storage.get_item(id1))
+        self.assertIsNone(self.storage.get_item(id2))
+        self.assertIsNotNone(self.storage.get_item(id3))
+        self.assertEqual(len(list(self.storage.images_dir.iterdir())), 0)
+        self.assertEqual(self.storage.delete_items([]), 0)
+
     # ---------- 保留清理 ----------
 
     def test_cleanup_expired_removes_records_and_files(self):
