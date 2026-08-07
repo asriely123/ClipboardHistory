@@ -38,7 +38,7 @@ class MainWindow(QMainWindow):
         self._selection: set[int] = set()
         self._anchor_idx: int | None = None
         self.setWindowTitle("历史剪贴板")
-        self.resize(820, 640)
+        self.resize(940, 660)
         self._build_ui()
         self._build_toast()
         self.refresh()
@@ -66,6 +66,14 @@ class MainWindow(QMainWindow):
         self._type_combo.setFixedHeight(36)
         self._type_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self._type_combo)
+
+        self._permanent_combo = QComboBox()
+        self._permanent_combo.addItem("全部", "all")
+        self._permanent_combo.addItem("仅临时", "temp")
+        self._permanent_combo.addItem("仅永久", "permanent")
+        self._permanent_combo.setFixedHeight(36)
+        self._permanent_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self._permanent_combo)
 
         self._record_combo = QComboBox()
         self._record_combo.addItem("正常记录", "all")
@@ -135,7 +143,12 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         search = self._search_edit.text().strip()
         item_type = self._type_combo.currentData() or "all"
-        items = self._storage.get_items(search=search, item_type=item_type)
+        permanent_filter = self._permanent_combo.currentData() or "all"
+        items = self._storage.get_items(
+            search=search,
+            item_type=item_type,
+            permanent_filter=permanent_filter,
+        )
 
         scrollbar = self._scroll.verticalScrollBar()
         old_value = scrollbar.value() if self._cards else 0
@@ -159,6 +172,7 @@ class MainWindow(QMainWindow):
                 card = CardWidget(item, self._storage.images_dir)
                 card.copy_requested.connect(self._copy_item)
                 card.pin_requested.connect(self._toggle_pin)
+                card.permanent_requested.connect(self._toggle_permanent)
                 card.delete_requested.connect(self._request_delete)
                 card.note_requested.connect(self._edit_note)
                 card.image_preview_requested.connect(self._show_image_preview)
@@ -217,6 +231,14 @@ class MainWindow(QMainWindow):
         if not item:
             return
         self._storage.set_pinned(item_id, not item["pinned"])
+        self.refresh()
+
+    def _toggle_permanent(self, item_id: int) -> None:
+        item = self._storage.get_item(item_id)
+        if not item:
+            return
+        self._storage.set_permanent(item_id, not item["permanent"])
+        self.show_toast("已永久保存" if not item["permanent"] else "已取消永久保存")
         self.refresh()
 
     def _request_delete(self, item_id: int) -> None:

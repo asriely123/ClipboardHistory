@@ -122,6 +122,7 @@ class Storage:
                 note TEXT NOT NULL DEFAULT '',
                 image_path TEXT,
                 pinned INTEGER NOT NULL DEFAULT 0,
+                permanent INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             )
@@ -130,6 +131,14 @@ class Storage:
         self._execute("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC)")
         self._execute("CREATE INDEX IF NOT EXISTS idx_items_type ON items(type)")
         self._execute("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned)")
+        self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        """旧数据库缺少 permanent 列时自动补充（默认 0 = 临时）。"""
+        rows = self._fetch("PRAGMA table_info(items)")
+        columns = {row["name"] for row in rows}
+        if "permanent" not in columns:
+            self._execute("ALTER TABLE items ADD COLUMN permanent INTEGER NOT NULL DEFAULT 0")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10)
@@ -217,9 +226,10 @@ class Storage:
         self,
         search: str = "",
         item_type: str = "all",
+        permanent_filter: str = "all",
         limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """按置顶优先、时间倒序返回记录，支持关键词搜索与类型筛选。"""
+        """按置顶优先、时间倒序返回记录，支持关键词搜索、类型与永久保存筛选。"""
         where: list[str] = []
         params: list[Any] = []
         keyword = (search or "").strip()
@@ -230,6 +240,10 @@ class Storage:
         if item_type in VALID_TYPES:
             where.append("type = ?")
             params.append(item_type)
+        if permanent_filter == "permanent":
+            where.append("permanent = 1")
+        elif permanent_filter == "temp":
+            where.append("permanent = 0")
         sql = "SELECT * FROM items"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -254,6 +268,13 @@ class Storage:
         cur = self._execute(
             "UPDATE items SET pinned = ? WHERE id = ?",
             (1 if pinned else 0, item_id),
+        )
+        return cur.rowcount > 0
+
+    def set_permanent(self, item_id: int, permanent: bool) -> bool:
+        cur = self._execute(
+            "UPDATE items SET permanent = ? WHERE id = ?",
+            (1 if permanent else 0, item_id),
         )
         return cur.rowcount > 0
 
@@ -291,13 +312,16 @@ class Storage:
         return len(rows)
 
     def cleanup_expired(self, now: Optional[float] = None) -> int:
-        """删除超过保留天数的记录并清理对应图片文件，返回删除数量。"""
+        """删除超过保留天数且未永久保存的记录并清理图片文件，返回删除数量。"""
         ts = time.time() if now is None else float(now)
         cutoff = ts - float(self.settings.retention_days) * SECONDS_PER_DAY
-        rows = self._fetch("SELECT id, image_path FROM items WHERE updated_at < ?", (cutoff,))
+        rows = self._fetch(
+            "SELECT id, image_path FROM items WHERE updated_at < ? AND permanent = 0",
+            (cutoff,),
+        )
         if not rows:
             return 0
-        self._execute("DELETE FROM items WHERE updated_at < ?", (cutoff,))
+        self._execute("DELETE FROM items WHERE updated_at < ? AND permanent = 0", (cutoff,))
         logger.info("保留清理：删除 %d 条过期记录", len(rows))
         for row in rows:
             if row["image_path"]:

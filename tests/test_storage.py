@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +118,71 @@ class StorageTestCase(unittest.TestCase):
         self.assertTrue(self.storage.set_pinned(a_id, False))
         items = self.storage.get_items()
         self.assertEqual([r["content"] for r in items], ["C", "B", "A"])
+
+    # ---------- 永久保存 ----------
+
+    def test_set_permanent(self):
+        item_id = self.storage.add_text("永久内容")
+        self.assertEqual(self.storage.get_item(item_id)["permanent"], 0)
+        self.assertTrue(self.storage.set_permanent(item_id, True))
+        self.assertEqual(self.storage.get_item(item_id)["permanent"], 1)
+        self.assertTrue(self.storage.set_permanent(item_id, False))
+        self.assertEqual(self.storage.get_item(item_id)["permanent"], 0)
+
+    def test_permanent_filter(self):
+        temp_id = self.storage.add_text("临时内容")
+        permanent_id = self.storage.add_text("永久内容")
+        self.storage.set_permanent(permanent_id, True)
+        self.assertEqual(
+            [r["id"] for r in self.storage.get_items(permanent_filter="permanent")],
+            [permanent_id],
+        )
+        self.assertEqual(
+            [r["id"] for r in self.storage.get_items(permanent_filter="temp")],
+            [temp_id],
+        )
+        self.assertEqual(len(self.storage.get_items(permanent_filter="all")), 2)
+
+    def test_cleanup_keeps_permanent(self):
+        self.storage.save_settings(Settings(retention_days=1))
+        now = 1_000_000.0
+        old = now - 2 * SECONDS_PER_DAY
+        permanent_id = self.storage.add_text("永久保留", now=old)
+        self.storage.set_permanent(permanent_id, True)
+        self.storage.add_text("临时删除", now=old)
+
+        removed = self.storage.cleanup_expired(now=now)
+        self.assertEqual(removed, 1)
+        self.assertIsNotNone(self.storage.get_item(permanent_id))
+        self.assertEqual(self.storage.count_items(), 1)
+
+    def test_migration_adds_permanent_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "clipboard.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    type TEXT NOT NULL,
+                    content TEXT,
+                    content_hash TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    image_path TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            storage = Storage(tmp)
+            item_id = storage.add_text("迁移测试")
+            self.assertEqual(storage.get_item(item_id)["permanent"], 0)
+            self.assertTrue(storage.set_permanent(item_id, True))
+            self.assertEqual(storage.get_item(item_id)["permanent"], 1)
 
     # ---------- 备注 ----------
 

@@ -91,6 +91,28 @@ class UITestCase(unittest.TestCase):
         self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
         self.assertEqual(self.window._cards[0].item_id, self.text_id)
 
+    def test_permanent_button_toggles(self):
+        self.window._toggle_permanent(self.text_id)
+        self.assertEqual(self.storage.get_item(self.text_id)["permanent"], 1)
+        card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        self.assertEqual(card._permanent_btn.text(), "取消永久保存")
+
+        self.window._toggle_permanent(self.text_id)
+        self.assertEqual(self.storage.get_item(self.text_id)["permanent"], 0)
+
+    def test_permanence_filter(self):
+        self.window._toggle_permanent(self.text_id)
+        combo = self.window._permanent_combo
+        combo.setCurrentIndex(combo.findData("permanent"))
+        self.assertEqual(len(self.window._cards), 1)
+        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+
+        combo.setCurrentIndex(combo.findData("temp"))
+        self.assertEqual(len(self.window._cards), 2)
+
+        combo.setCurrentIndex(combo.findData("all"))
+        self.assertEqual(len(self.window._cards), 3)
+
     def test_delete_after_confirm(self):
         with patch.object(MainWindow, "_confirm_delete", return_value=True):
             self.window._request_delete(self.text_id)

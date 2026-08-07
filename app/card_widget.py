@@ -31,6 +31,7 @@ class CardWidget(QFrame):
 
     copy_requested = Signal(int)
     pin_requested = Signal(int)
+    permanent_requested = Signal(int)
     delete_requested = Signal(int)
     note_requested = Signal(int)
     image_preview_requested = Signal(int)
@@ -46,6 +47,7 @@ class CardWidget(QFrame):
         self._preview = None
         self._checkbox = None
         self._selected = False
+        self._permanent_btn = None
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -128,6 +130,10 @@ class CardWidget(QFrame):
             pin_label = QLabel("★ 已置顶")
             pin_label.setStyleSheet("color:#F59E0B; font-size:12px; font-weight:bold;")
             content_box.addWidget(pin_label)
+        if item.get("permanent"):
+            permanent_label = QLabel("永久保存")
+            permanent_label.setStyleSheet("color:#16A34A; font-size:12px; font-weight:bold;")
+            content_box.addWidget(permanent_label)
         time_label = QLabel(format_time(item["updated_at"]))
         time_label.setStyleSheet("color:#6B7280; font-size:12px;")
         content_box.addWidget(time_label)
@@ -148,6 +154,12 @@ class CardWidget(QFrame):
         pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         pin_btn.clicked.connect(lambda: self.pin_requested.emit(self.item_id))
         buttons.addWidget(pin_btn)
+
+        self._permanent_btn = QPushButton("取消永久保存" if item.get("permanent") else "永久保存")
+        self._permanent_btn.setObjectName("permanent_active" if item.get("permanent") else "secondary")
+        self._permanent_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._permanent_btn.clicked.connect(lambda: self.permanent_requested.emit(self.item_id))
+        buttons.addWidget(self._permanent_btn)
 
         if item["type"] == "image":
             note_btn = QPushButton("备注")

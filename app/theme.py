@@ -57,6 +57,8 @@ QPushButton#danger {{ color: {COLORS['danger']}; border: 1px solid #F3C1C3; }}
 QPushButton#danger:hover {{ background: #FDECEC; }}
 QPushButton#pin_active {{ background: {COLORS['pin']}; color: white; border: none; }}
 QPushButton#pin_active:hover {{ background: #D97706; }}
+QPushButton#permanent_active {{ background: #16A34A; color: white; border: none; }}
+QPushButton#permanent_active:hover {{ background: #15803D; }}
 QPushButton#expand {{
     background: transparent;
     color: {COLORS['accent']};
