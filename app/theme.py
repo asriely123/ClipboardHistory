@@ -57,6 +57,15 @@ QPushButton#danger {{ color: {COLORS['danger']}; border: 1px solid #F3C1C3; }}
 QPushButton#danger:hover {{ background: #FDECEC; }}
 QPushButton#pin_active {{ background: {COLORS['pin']}; color: white; border: none; }}
 QPushButton#pin_active:hover {{ background: #D97706; }}
+QPushButton#expand {{
+    background: transparent;
+    color: {COLORS['accent']};
+    border: 1px solid {COLORS['border']};
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+}}
+QPushButton#expand:hover {{ background: {COLORS['background']}; }}
 QPushButton#pause_btn[paused="true"] {{ background: {COLORS['pin']}; color: white; border: none; }}
 QPushButton#pause_btn[paused="true"]:hover {{ background: #D97706; }}
 QPushButton:disabled {{ color: #9CA3AF; }}

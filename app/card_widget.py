@@ -2,10 +2,28 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QMouseEvent, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from app.utils import format_time
+
+THUMBNAIL_SIZE = 160
+THUMBNAIL_PADDING = 8
+LONG_TEXT_CHARS = 100
+LONG_TEXT_NEWLINES = 2
+
+
+class ClickableLabel(QLabel):
+    """可点击的标签，点击图片区域时发出信号。"""
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()  # 阻止事件冒泡到卡片，避免同时触发复制
+            return
+        super().mousePressEvent(event)
 
 
 class CardWidget(QFrame):
@@ -15,10 +33,15 @@ class CardWidget(QFrame):
     pin_requested = Signal(int)
     delete_requested = Signal(int)
     note_requested = Signal(int)
+    image_preview_requested = Signal(int)
 
     def __init__(self, item: dict, images_dir: Path, parent=None):
         super().__init__(parent)
         self.item_id = int(item["id"])
+        self._expanded = False
+        self._expand_btn = None
+        self._thumbnail = None
+        self._preview = None
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -28,22 +51,25 @@ class CardWidget(QFrame):
 
         # 类型图标或图片缩略图
         if item["type"] == "image":
-            thumbnail = QLabel()
-            thumbnail.setFixedSize(72, 72)
-            thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._thumbnail = ClickableLabel()
+            self._thumbnail.setFixedSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+            self._thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._thumbnail.setToolTip("点击查看大图")
             pixmap = QPixmap(str(images_dir / item["image_path"]))
             if pixmap.isNull():
-                thumbnail.setText("图")
+                self._thumbnail.setText("图")
             else:
-                thumbnail.setPixmap(
+                self._thumbnail.setPixmap(
                     pixmap.scaled(
-                        64,
-                        64,
+                        THUMBNAIL_SIZE - THUMBNAIL_PADDING,
+                        THUMBNAIL_SIZE - THUMBNAIL_PADDING,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
-            layout.addWidget(thumbnail)
+            self._thumbnail.clicked.connect(lambda: self.image_preview_requested.emit(self.item_id))
+            layout.addWidget(self._thumbnail)
         else:
             badge = QLabel("文")
             badge.setObjectName("type_badge")
@@ -55,10 +81,17 @@ class CardWidget(QFrame):
         content_box = QVBoxLayout()
         content_box.setSpacing(4)
         if item["type"] == "text":
-            preview = QLabel(item["content"] or "")
-            preview.setWordWrap(True)
-            preview.setMaximumHeight(64)
-            content_box.addWidget(preview)
+            self._preview = QLabel(item["content"] or "")
+            self._preview.setWordWrap(True)
+            self._preview.setMaximumHeight(64)
+            content_box.addWidget(self._preview)
+            if self._is_long_text(item["content"] or ""):
+                self._expand_btn = QPushButton("展开")
+                self._expand_btn.setObjectName("expand")
+                self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                self._expand_btn.setFixedHeight(26)
+                self._expand_btn.clicked.connect(self._toggle_expand)
+                content_box.addWidget(self._expand_btn, 0, Qt.AlignmentFlag.AlignLeft)
         else:
             image_title = QLabel("图片")
             image_title.setStyleSheet("font-weight:bold;")
@@ -106,6 +139,21 @@ class CardWidget(QFrame):
         delete_btn.clicked.connect(lambda: self.delete_requested.emit(self.item_id))
         buttons.addWidget(delete_btn)
         layout.addLayout(buttons)
+
+    @staticmethod
+    def _is_long_text(content: str) -> bool:
+        return len(content) > LONG_TEXT_CHARS or content.count("\n") > LONG_TEXT_NEWLINES
+
+    def _toggle_expand(self) -> None:
+        if self._preview is None or self._expand_btn is None:
+            return
+        self._expanded = not self._expanded
+        if self._expanded:
+            self._preview.setMaximumHeight(16777215)
+            self._expand_btn.setText("收起")
+        else:
+            self._preview.setMaximumHeight(64)
+            self._expand_btn.setText("展开")
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

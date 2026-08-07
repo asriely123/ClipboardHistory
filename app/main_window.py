@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from app.card_widget import CardWidget
+from app.image_preview_dialog import ImagePreviewDialog
 from app.settings_dialog import SettingsDialog
 from app.storage import Storage
 from app.utils import format_time
@@ -130,6 +131,7 @@ class MainWindow(QMainWindow):
                 card.pin_requested.connect(self._toggle_pin)
                 card.delete_requested.connect(self._request_delete)
                 card.note_requested.connect(self._edit_note)
+                card.image_preview_requested.connect(self._show_image_preview)
                 self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
                 self._cards.append(card)
 
@@ -204,6 +206,17 @@ class MainWindow(QMainWindow):
         if ok:
             self._storage.set_note(item_id, note.strip())
             self.refresh()
+
+    def _show_image_preview(self, item_id: int) -> None:
+        item = self._storage.get_item(item_id)
+        if not item:
+            return
+        pixmap = QPixmap(str(self._storage.images_dir / item["image_path"]))
+        if pixmap.isNull():
+            self.show_toast("图片文件不存在")
+            return
+        dialog = ImagePreviewDialog(pixmap, lambda: self._copy_item(item_id), self)
+        dialog.exec()
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self._storage, self)

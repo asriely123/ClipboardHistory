@@ -6,10 +6,13 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QBuffer, QIODevice
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QBuffer, QIODevice, Qt
+from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
+from app.card_widget import THUMBNAIL_SIZE
+from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
 from app.storage import Storage
@@ -96,6 +99,56 @@ class UITestCase(unittest.TestCase):
         with patch.object(QInputDialog, "getText", return_value=("新备注", True)):
             self.window._edit_note(self.image_id)
         self.assertEqual(self.storage.get_item(self.image_id)["note"], "新备注")
+
+    def test_image_thumbnail_size_and_click_preview(self):
+        image_card = next(c for c in self.window._cards if c.item_id == self.image_id)
+        self.assertEqual(image_card._thumbnail.width(), THUMBNAIL_SIZE)
+
+        self.app.clipboard().setText("剪贴板原内容")
+        previews = []
+        with patch.object(MainWindow, "_show_image_preview", side_effect=lambda item_id: previews.append(item_id)):
+            QTest.mouseClick(image_card._thumbnail, Qt.MouseButton.LeftButton)
+        self.assertEqual(previews, [self.image_id])
+        self.assertEqual(self.app.clipboard().text(), "剪贴板原内容")
+
+    def test_preview_dialog_copy(self):
+        item = self.storage.get_item(self.image_id)
+        pixmap = QPixmap(str(self.storage.images_dir / item["image_path"]))
+        copied = []
+
+        def on_copy():
+            self.app.clipboard().setPixmap(pixmap)
+            copied.append(True)
+
+        self.app.clipboard().clear()
+        dialog = ImagePreviewDialog(pixmap, on_copy)
+        dialog._on_copy_clicked()
+        self.assertEqual(copied, [True])
+        self.assertFalse(self.app.clipboard().image().isNull())
+        self.assertEqual(dialog._copy_btn.text(), "已复制 ✓")
+        dialog.close()
+
+    def test_long_text_expand_collapse(self):
+        long_id = self.storage.add_text("长" * 120, now=400.0)
+        self.window.refresh()
+        card = next(c for c in self.window._cards if c.item_id == long_id)
+        self.assertIsNotNone(card._expand_btn)
+        self.assertEqual(card._expand_btn.text(), "展开")
+        self.assertEqual(card._preview.maximumHeight(), 64)
+
+        card._toggle_expand()
+        self.assertTrue(card._expanded)
+        self.assertEqual(card._expand_btn.text(), "收起")
+        self.assertGreater(card._preview.maximumHeight(), 1000)
+
+        card._toggle_expand()
+        self.assertFalse(card._expanded)
+        self.assertEqual(card._expand_btn.text(), "展开")
+        self.assertEqual(card._preview.maximumHeight(), 64)
+
+    def test_short_text_has_no_expand_button(self):
+        card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        self.assertIsNone(card._expand_btn)
 
     def test_settings_dialog_save(self):
         with patch("app.settings_dialog.autostart.set_enabled", return_value=True) as mock:
