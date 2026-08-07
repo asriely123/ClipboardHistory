@@ -1,4 +1,5 @@
 """程序入口：初始化存储、剪贴板监听、托盘、快捷键与主窗口。"""
+import ctypes
 import sys
 from pathlib import Path
 
@@ -18,6 +19,12 @@ from app.tray import TrayIcon
 
 
 def main() -> int:
+    # 让 Windows 任务栏正确关联应用图标（分组与图标显示）
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClipboardHistory.App")
+    except (AttributeError, OSError):
+        pass
+
     configure_logging()
     app = QApplication(sys.argv)
     app.setApplicationName("历史剪贴板")
