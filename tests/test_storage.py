@@ -1,0 +1,196 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.storage import DEFAULT_RETENTION_DAYS, SECONDS_PER_DAY, Settings, Storage
+
+
+class StorageTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self._tmp.name)
+        self.storage = Storage(self.data_dir)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    # ---------- 初始化 ----------
+
+    def test_init_creates_directories_and_db(self):
+        self.assertTrue(self.storage.data_dir.exists())
+        self.assertTrue(self.storage.images_dir.is_dir())
+        self.assertTrue(self.storage.db_path.exists())
+        self.assertEqual(self.storage.count_items(), 0)
+
+    # ---------- 文字记录 ----------
+
+    def test_add_text_and_get_items(self):
+        item_id = self.storage.add_text("你好，世界")
+        self.assertIsNotNone(item_id)
+        items = self.storage.get_items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["type"], "text")
+        self.assertEqual(items[0]["content"], "你好，世界")
+        self.assertEqual(items[0]["pinned"], 0)
+        self.assertEqual(items[0]["note"], "")
+
+    def test_add_text_ignores_empty(self):
+        self.assertIsNone(self.storage.add_text(""))
+        self.assertIsNone(self.storage.add_text("   "))
+        self.assertIsNone(self.storage.add_text(None))
+        self.assertEqual(self.storage.count_items(), 0)
+
+    def test_duplicate_text_updates_time_not_count(self):
+        first_id = self.storage.add_text("重复内容", now=100.0)
+        second_id = self.storage.add_text("重复内容", now=200.0)
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(self.storage.count_items(), 1)
+        items = self.storage.get_items()
+        self.assertEqual(items[0]["updated_at"], 200.0)
+
+    # ---------- 图片记录 ----------
+
+    def test_add_image_saves_file(self):
+        fake_png = b"\x89PNG\r\n\x1a\nfake-image-data"
+        item_id = self.storage.add_image(fake_png, now=100.0)
+        self.assertIsNotNone(item_id)
+        items = self.storage.get_items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["type"], "image")
+        self.assertIsNone(items[0]["content"])
+        image_file = self.storage.images_dir / items[0]["image_path"]
+        self.assertTrue(image_file.exists())
+        self.assertEqual(image_file.read_bytes(), fake_png)
+
+    def test_add_image_ignores_empty(self):
+        self.assertIsNone(self.storage.add_image(b""))
+        self.assertEqual(self.storage.count_items(), 0)
+
+    def test_duplicate_image_deduplicates(self):
+        fake_png = b"same-image-bytes"
+        first_id = self.storage.add_image(fake_png, now=100.0)
+        second_id = self.storage.add_image(fake_png, now=200.0)
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual(len(list(self.storage.images_dir.iterdir())), 1)
+        items = self.storage.get_items()
+        self.assertEqual(items[0]["updated_at"], 200.0)
+
+    # ---------- 搜索与筛选 ----------
+
+    def test_search_matches_content_and_note(self):
+        self.storage.add_text("苹果和香蕉")
+        image_id = self.storage.add_image(b"image-bytes")
+        self.storage.set_note(image_id, "会议截图")
+
+        text_results = self.storage.get_items(search="香蕉")
+        self.assertEqual([r["type"] for r in text_results], ["text"])
+
+        image_results = self.storage.get_items(search="会议")
+        self.assertEqual([r["type"] for r in image_results], ["image"])
+
+        empty_results = self.storage.get_items(search="不存在的词")
+        self.assertEqual(empty_results, [])
+
+    def test_type_filter(self):
+        self.storage.add_text("文字一")
+        self.storage.add_image(b"image-1")
+        self.assertEqual(len(self.storage.get_items(item_type="text")), 1)
+        self.assertEqual(len(self.storage.get_items(item_type="image")), 1)
+        self.assertEqual(len(self.storage.get_items(item_type="all")), 2)
+
+    # ---------- 排序与置顶 ----------
+
+    def test_ordering_pinned_first_then_time_desc(self):
+        a_id = self.storage.add_text("A", now=100.0)
+        self.storage.add_text("B", now=200.0)
+        self.assertTrue(self.storage.set_pinned(a_id, True))
+
+        items = self.storage.get_items()
+        self.assertEqual([r["content"] for r in items], ["A", "B"])
+
+        self.storage.add_text("C", now=300.0)
+        items = self.storage.get_items()
+        self.assertEqual([r["content"] for r in items], ["A", "C", "B"])
+
+        self.assertTrue(self.storage.set_pinned(a_id, False))
+        items = self.storage.get_items()
+        self.assertEqual([r["content"] for r in items], ["C", "B", "A"])
+
+    # ---------- 备注 ----------
+
+    def test_set_note(self):
+        item_id = self.storage.add_text("内容")
+        self.assertTrue(self.storage.set_note(item_id, "备注内容"))
+        item = self.storage.get_item(item_id)
+        self.assertEqual(item["note"], "备注内容")
+
+    # ---------- 删除 ----------
+
+    def test_delete_text_item(self):
+        item_id = self.storage.add_text("要删除")
+        self.assertTrue(self.storage.delete_item(item_id))
+        self.assertEqual(self.storage.count_items(), 0)
+        self.assertFalse(self.storage.delete_item(item_id))
+
+    def test_delete_image_removes_file(self):
+        item_id = self.storage.add_image(b"delete-me-image")
+        items = self.storage.get_items()
+        image_file = self.storage.images_dir / items[0]["image_path"]
+        self.assertTrue(image_file.exists())
+        self.assertTrue(self.storage.delete_item(item_id))
+        self.assertFalse(image_file.exists())
+        self.assertEqual(self.storage.count_items(), 0)
+
+    # ---------- 保留清理 ----------
+
+    def test_cleanup_expired_removes_records_and_files(self):
+        self.storage.save_settings(Settings(retention_days=1))
+        now = 1_000_000.0
+        old = now - 2 * SECONDS_PER_DAY
+        self.storage.add_text("过期文字", now=old)
+        self.storage.add_image(b"expired-image", now=old)
+        self.storage.add_text("未过期文字", now=now)
+        expired_images = list(self.storage.images_dir.iterdir())
+        self.assertEqual(len(expired_images), 1)
+
+        removed = self.storage.cleanup_expired(now=now)
+        self.assertEqual(removed, 2)
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual([r["content"] for r in self.storage.get_items()], ["未过期文字"])
+        self.assertEqual(list(self.storage.images_dir.iterdir()), [])
+
+    def test_cleanup_no_expired_returns_zero(self):
+        self.storage.save_settings(Settings(retention_days=30))
+        self.storage.add_text("新内容", now=1_000_000.0)
+        self.assertEqual(self.storage.cleanup_expired(now=1_000_100.0), 0)
+        self.assertEqual(self.storage.count_items(), 1)
+
+    # ---------- 设置 ----------
+
+    def test_settings_roundtrip(self):
+        custom = Settings(retention_days=7, auto_start=True, paused=True)
+        self.storage.save_settings(custom)
+        reloaded = Storage(self.data_dir).settings
+        self.assertEqual(reloaded.retention_days, 7)
+        self.assertTrue(reloaded.auto_start)
+        self.assertTrue(reloaded.paused)
+
+    def test_settings_invalid_values_fall_back(self):
+        (self.data_dir / "settings.json").write_text(
+            json.dumps({"retention_days": "abc", "auto_start": False, "paused": False}),
+            encoding="utf-8",
+        )
+        settings = Storage(self.data_dir).settings
+        self.assertEqual(settings.retention_days, DEFAULT_RETENTION_DAYS)
+
+    def test_settings_bad_json_falls_back(self):
+        (self.data_dir / "settings.json").write_text("{bad json", encoding="utf-8")
+        settings = Storage(self.data_dir).settings
+        self.assertEqual(settings.retention_days, DEFAULT_RETENTION_DAYS)
+        self.assertFalse(settings.auto_start)
+
+
+if __name__ == "__main__":
+    unittest.main()

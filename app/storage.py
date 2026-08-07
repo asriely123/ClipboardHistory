@@ -1,0 +1,312 @@
+"""数据层：数据目录、SQLite 存储、设置、图片与保留清理。
+
+本模块只依赖 Python 标准库，不依赖界面，便于独立测试。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+APP_DIR_NAME = "ClipboardHistory"
+DB_FILENAME = "clipboard.db"
+IMAGES_DIRNAME = "images"
+SETTINGS_FILENAME = "settings.json"
+LOG_FILENAME = "runtime.log"
+
+DEFAULT_RETENTION_DAYS = 5
+MIN_RETENTION_DAYS = 1
+MAX_RETENTION_DAYS = 3650
+VALID_TYPES = ("text", "image")
+SECONDS_PER_DAY = 86400.0
+
+
+def default_data_dir() -> Path:
+    """返回默认数据目录 %APPDATA%\\ClipboardHistory。"""
+    base = os.environ.get("APPDATA")
+    if base:
+        return Path(base) / APP_DIR_NAME
+    return Path.home() / APP_DIR_NAME
+
+
+def _text_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _bytes_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class Settings:
+    """软件设置。"""
+
+    retention_days: int = DEFAULT_RETENTION_DAYS
+    auto_start: bool = False
+    paused: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict[str, Any]]) -> "Settings":
+        data = data or {}
+        try:
+            days = int(data.get("retention_days", DEFAULT_RETENTION_DAYS))
+        except (TypeError, ValueError):
+            days = DEFAULT_RETENTION_DAYS
+        if not (MIN_RETENTION_DAYS <= days <= MAX_RETENTION_DAYS):
+            days = DEFAULT_RETENTION_DAYS
+        return cls(
+            retention_days=days,
+            auto_start=bool(data.get("auto_start", False)),
+            paused=bool(data.get("paused", False)),
+        )
+
+
+class Storage:
+    """历史剪贴板的数据访问层。"""
+
+    def __init__(self, data_dir: Optional[str | Path] = None):
+        self.data_dir = Path(data_dir).expanduser() if data_dir else default_data_dir()
+        self.images_dir = self.data_dir / IMAGES_DIRNAME
+        self.db_path = self.data_dir / DB_FILENAME
+        self.settings_path = self.data_dir / SETTINGS_FILENAME
+        self._init_dirs()
+        self._init_db()
+        self.settings = self.load_settings()
+
+    # ---------- 初始化 ----------
+
+    def _init_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)
+
+    def _init_db(self) -> None:
+        self._execute(
+            """
+            CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL CHECK (type IN ('text', 'image')),
+                content TEXT,
+                content_hash TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                image_path TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        self._execute("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC)")
+        self._execute("CREATE INDEX IF NOT EXISTS idx_items_type ON items(type)")
+        self._execute("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned)")
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def _fetch(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
+        conn = self._connect()
+        try:
+            return conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+
+    def _execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
+        conn = self._connect()
+        try:
+            cur = conn.execute(sql, params)
+            conn.commit()
+            return cur
+        finally:
+            conn.close()
+
+    # ---------- 记录 ----------
+
+    def add_text(self, content: str, now: Optional[float] = None) -> Optional[int]:
+        """新增文字记录；内容为空返回 None；重复内容只更新时间。"""
+        if not isinstance(content, str) or not content.strip():
+            return None
+        ts = time.time() if now is None else float(now)
+        digest = _text_hash(content)
+        existing_id = self._find_id_by_hash(digest)
+        if existing_id is not None:
+            self._touch(existing_id, ts)
+            return existing_id
+        cur = self._execute(
+            "INSERT INTO items (type, content, content_hash, note, image_path, pinned, created_at, updated_at)"
+            " VALUES ('text', ?, ?, '', NULL, 0, ?, ?)",
+            (content, digest, ts, ts),
+        )
+        return int(cur.lastrowid)
+
+    def add_image(self, png_bytes: bytes, now: Optional[float] = None) -> Optional[int]:
+        """新增图片记录，图片保存为 PNG 文件；重复内容只更新时间。"""
+        if not png_bytes:
+            return None
+        ts = time.time() if now is None else float(now)
+        digest = _bytes_hash(png_bytes)
+        existing_id = self._find_id_by_hash(digest)
+        if existing_id is not None:
+            self._touch(existing_id, ts)
+            return existing_id
+        filename = f"{uuid.uuid4().hex}.png"
+        image_file = self.images_dir / filename
+        image_file.write_bytes(png_bytes)
+        try:
+            cur = self._execute(
+                "INSERT INTO items (type, content, content_hash, note, image_path, pinned, created_at, updated_at)"
+                " VALUES ('image', NULL, ?, '', ?, 0, ?, ?)",
+                (digest, filename, ts, ts),
+            )
+            return int(cur.lastrowid)
+        except Exception:
+            image_file.unlink(missing_ok=True)
+            raise
+
+    def _find_id_by_hash(self, digest: str) -> Optional[int]:
+        rows = self._fetch("SELECT id FROM items WHERE content_hash = ? LIMIT 1", (digest,))
+        return int(rows[0]["id"]) if rows else None
+
+    def _touch(self, item_id: int, ts: float) -> None:
+        self._execute("UPDATE items SET updated_at = ? WHERE id = ?", (ts, item_id))
+
+    # ---------- 查询 ----------
+
+    def get_items(
+        self,
+        search: str = "",
+        item_type: str = "all",
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """按置顶优先、时间倒序返回记录，支持关键词搜索与类型筛选。"""
+        where: list[str] = []
+        params: list[Any] = []
+        keyword = (search or "").strip()
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(content LIKE ? OR note LIKE ?)")
+            params.extend([like, like])
+        if item_type in VALID_TYPES:
+            where.append("type = ?")
+            params.append(item_type)
+        sql = "SELECT * FROM items"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY pinned DESC, updated_at DESC"
+        if limit and limit > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = self._fetch(sql, params)
+        return [dict(row) for row in rows]
+
+    def get_item(self, item_id: int) -> Optional[dict[str, Any]]:
+        rows = self._fetch("SELECT * FROM items WHERE id = ?", (item_id,))
+        return dict(rows[0]) if rows else None
+
+    def count_items(self) -> int:
+        rows = self._fetch("SELECT COUNT(*) AS n FROM items")
+        return int(rows[0]["n"])
+
+    # ---------- 更新 ----------
+
+    def set_pinned(self, item_id: int, pinned: bool) -> bool:
+        cur = self._execute(
+            "UPDATE items SET pinned = ? WHERE id = ?",
+            (1 if pinned else 0, item_id),
+        )
+        return cur.rowcount > 0
+
+    def set_note(self, item_id: int, note: str) -> bool:
+        note = note or ""
+        cur = self._execute("UPDATE items SET note = ? WHERE id = ?", (note, item_id))
+        return cur.rowcount > 0
+
+    # ---------- 删除与清理 ----------
+
+    def delete_item(self, item_id: int) -> bool:
+        """删除记录；图片记录连同图片文件一起删除。"""
+        rows = self._fetch("SELECT image_path FROM items WHERE id = ?", (item_id,))
+        if not rows:
+            return False
+        self._execute("DELETE FROM items WHERE id = ?", (item_id,))
+        image_path = rows[0]["image_path"]
+        if image_path:
+            self._remove_image_file(image_path)
+        return True
+
+    def cleanup_expired(self, now: Optional[float] = None) -> int:
+        """删除超过保留天数的记录并清理对应图片文件，返回删除数量。"""
+        ts = time.time() if now is None else float(now)
+        cutoff = ts - float(self.settings.retention_days) * SECONDS_PER_DAY
+        rows = self._fetch("SELECT id, image_path FROM items WHERE updated_at < ?", (cutoff,))
+        if not rows:
+            return 0
+        self._execute("DELETE FROM items WHERE updated_at < ?", (cutoff,))
+        logger.info("保留清理：删除 %d 条过期记录", len(rows))
+        for row in rows:
+            if row["image_path"]:
+                self._remove_image_file(row["image_path"])
+        return len(rows)
+
+    def _remove_image_file(self, image_path: str) -> None:
+        name = Path(image_path).name  # 只取文件名，防止路径穿越
+        try:
+            (self.images_dir / name).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("删除图片文件失败: %s", name)
+
+    # ---------- 设置 ----------
+
+    def load_settings(self) -> Settings:
+        try:
+            raw = self.settings_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return Settings()
+        except OSError:
+            logger.warning("读取设置失败，使用默认设置")
+            return Settings()
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.warning("设置文件格式错误，使用默认设置")
+            return Settings()
+        if not isinstance(data, dict):
+            return Settings()
+        return Settings.from_dict(data)
+
+    def save_settings(self, settings: Settings) -> None:
+        self.settings = settings
+        self.settings_path.write_text(
+            json.dumps(settings.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+
+def configure_logging(data_dir: Optional[str | Path] = None) -> logging.Logger:
+    """配置运行日志，输出到数据目录下的 runtime.log。"""
+    base = Path(data_dir).expanduser() if data_dir else default_data_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    log_path = str(base / LOG_FILENAME)
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if isinstance(handler, logging.FileHandler) and getattr(handler, "baseFilename", "") == log_path:
+            return logging.getLogger(__name__)
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    return logging.getLogger(__name__)

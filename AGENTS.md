@@ -4,7 +4,7 @@
 
 这是一个 Windows 11 历史剪贴板软件项目：后台常驻记录用户复制过的文字和图片，支持查看、搜索、置顶、删除、图片备注、保留天数自动清理，最终打包为可双击运行的 exe。目标用户是不懂代码的普通用户，界面为中文、简洁、淡蓝色主题。
 
-当前状态：阶段 0 完成（开发基础设施），下一阶段为阶段 1（数据层）。
+当前状态：阶段 1 完成（数据层），下一阶段为阶段 2（后台能力）。
 
 ## 2. 重要文件路径
 
@@ -49,17 +49,22 @@
 
 ```powershell
 # 安装依赖（阶段 1 开始使用）
-python -m pip install -r requirements.txt
+py -m pip install -r requirements.txt
+
+# 运行单元测试
+py -m unittest discover -s tests -t . -v
 
 # 运行软件（开发模式）
-python -m app.main
+py -m app.main
 
 # 打包 exe（阶段 4 使用）
-pyinstaller --onefile --noconsole --name 历史剪贴板 app/main.py
+py -m PyInstaller --onefile --noconsole --name 历史剪贴板 app/main.py
 
 # 更新开发日志
 .\scripts\update-devlog.ps1 -Title "完成阶段 1" -Body "数据层完成"
 ```
+
+注意：本机 `python` 命令可能指向 Windows 商店占位符，请统一使用 `py` 启动器。
 
 ## 6. 数据位置
 
