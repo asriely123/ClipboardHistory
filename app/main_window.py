@@ -369,6 +369,9 @@ class MainWindow(QMainWindow):
     def _on_settings_saved(self) -> None:
         self._update_record_ui()
         self.record_mode_changed.emit(self._storage.settings.record_mode)
+        removed = self._storage.cleanup_expired()
+        if removed:
+            self.show_toast(f"已清理 {removed} 条过期记录")
         self.refresh()
 
     def _on_record_mode_changed(self) -> None:

@@ -1,6 +1,7 @@
 """阶段 2 后台能力测试（无窗口环境运行）。"""
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -11,9 +12,10 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from app.cleanup import CLEANUP_INTERVAL_MS, start_cleanup_scheduler
 from app.clipboard_watcher import ClipboardWatcher
 from app.main_window import MainWindow
-from app.storage import Settings, Storage
+from app.storage import SECONDS_PER_DAY, Settings, Storage
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
@@ -142,6 +144,40 @@ class BackgroundTestCase(unittest.TestCase):
         self.assertEqual(len(window._cards), 1)
         window.refresh()
         self.assertEqual(len(window._cards), 1)
+        window._allow_quit = True
+        window.close()
+
+    def test_cleanup_scheduler_removes_expired_at_startup(self):
+        self.storage.save_settings(Settings(retention_days=1))
+        old = time.time() - 2 * SECONDS_PER_DAY
+        expired_id = self.storage.add_text("过期内容", now=old)
+        self.storage.add_text("新内容")
+
+        timer = start_cleanup_scheduler(self.storage)
+        timer.stop()
+
+        self.assertIsNone(self.storage.get_item(expired_id))
+        items = self.storage.get_items()
+        self.assertEqual([r["content"] for r in items], ["新内容"])
+
+    def test_cleanup_scheduler_interval_is_hourly(self):
+        timer = start_cleanup_scheduler(self.storage)
+        self.assertEqual(timer.interval(), CLEANUP_INTERVAL_MS)
+        timer.stop()
+
+    def test_cleanup_scheduler_refreshes_window(self):
+        self.storage.save_settings(Settings(retention_days=1))
+        old = time.time() - 2 * SECONDS_PER_DAY
+        expired_id = self.storage.add_text("过期内容", now=old)
+        new_id = self.storage.add_text("新内容")
+        window = MainWindow(self.storage)
+
+        timer = start_cleanup_scheduler(self.storage, window=window)
+        timer.stop()
+
+        self.assertIsNone(self.storage.get_item(expired_id))
+        self.assertEqual(len(window._cards), 1)
+        self.assertEqual(window._cards[0].item_id, new_id)
         window._allow_quit = True
         window.close()
 

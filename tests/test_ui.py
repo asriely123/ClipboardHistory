@@ -1,6 +1,7 @@
 """阶段 3 界面测试（无窗口环境运行）。"""
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ from app.card_widget import THUMBNAIL_SIZE
 from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
-from app.storage import Settings, Storage
+from app.storage import SECONDS_PER_DAY, Settings, Storage
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
@@ -279,6 +280,15 @@ class UITestCase(unittest.TestCase):
             dialog._days_spin.setValue(9)
             dialog._on_save()
         self.assertEqual(self.storage.settings.retention_days, 9)
+
+    def test_settings_save_triggers_immediate_cleanup(self):
+        old = time.time() - 2 * SECONDS_PER_DAY
+        expired_id = self.storage.add_text("过期内容", now=old)
+        self.storage.save_settings(Settings(retention_days=1))
+
+        self.window._on_settings_saved()
+
+        self.assertIsNone(self.storage.get_item(expired_id))
 
 
 if __name__ == "__main__":

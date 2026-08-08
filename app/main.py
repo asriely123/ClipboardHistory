@@ -9,6 +9,7 @@ if str(ROOT) not in sys.path:
 
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+from app.cleanup import start_cleanup_scheduler
 from app.clipboard_watcher import ClipboardWatcher
 from app.hotkey import HotkeyManager
 from app.icons import make_app_icon
@@ -37,6 +38,9 @@ def main() -> int:
     watcher = ClipboardWatcher(storage)
     window = MainWindow(storage)
     window.setWindowIcon(icon)
+
+    # 保留天数自动清理：启动立即执行一次，之后每小时执行一次
+    cleanup_timer = start_cleanup_scheduler(storage, window, parent=app)
 
     tray = TrayIcon(icon, window, storage)
     tray.show()
