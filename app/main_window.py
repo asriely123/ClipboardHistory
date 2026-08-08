@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self._record_combo.setFixedHeight(36)
         self._record_combo.currentIndexChanged.connect(self._on_record_mode_changed)
         top.addWidget(self._record_combo)
+        self._update_record_ui()  # 启动时恢复上次保存的记录模式
 
         self._multi_btn = QPushButton("多选")
         self._multi_btn.setCheckable(True)

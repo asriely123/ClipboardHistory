@@ -15,7 +15,7 @@ from app.card_widget import THUMBNAIL_SIZE
 from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
-from app.storage import Storage
+from app.storage import Settings, Storage
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
@@ -258,6 +258,19 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.storage.settings.record_mode, "image")
         combo.setCurrentIndex(combo.findData("paused"))
         self.assertEqual(self.storage.settings.record_mode, "paused")
+
+    def test_record_mode_restores_saved_setting(self):
+        self.storage.save_settings(Settings(record_mode="text"))
+        window = MainWindow(self.storage)
+        self.assertEqual(window._record_combo.currentData(), "text")
+        window._allow_quit = True
+        window.close()
+
+        self.storage.save_settings(Settings(record_mode="paused"))
+        window2 = MainWindow(self.storage)
+        self.assertEqual(window2._record_combo.currentData(), "paused")
+        window2._allow_quit = True
+        window2.close()
 
     def test_settings_dialog_custom_days(self):
         with patch("app.settings_dialog.autostart.set_enabled", return_value=True):
