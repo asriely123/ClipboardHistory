@@ -2,9 +2,9 @@
 
 ## 1. 项目简介
 
-这是一个 Windows 11 历史剪贴板软件项目：后台常驻记录用户复制过的文字和图片，支持查看、搜索、置顶、删除、图片备注、保留天数自动清理，最终打包为可双击运行的 exe。目标用户是不懂代码的普通用户，界面为中文、简洁、淡蓝色主题。
+这是一个 Windows 11 历史剪贴板软件项目：后台常驻记录用户复制过的文字和图片（支持图片文件与 GIF 动图），支持查看、搜索、置顶、删除、永久保存、图片备注、四种记录模式、保留天数自动清理，最终打包为可双击运行的 exe。目标用户是不懂代码的普通用户，界面为中文、简洁、淡蓝色主题。
 
-当前状态：阶段 4 完成（打包与验收）；已支持图片文件/GIF 记录与四种记录模式，软件可交付使用。
+当前状态：阶段 4 完成（打包与验收），后续功能迭代（图片文件/GIF、四种记录模式持久化、永久保存与筛选）均已完成并重新打包。当前分支 `codex/fix-record-mode-persist`（线性历史，旧分支已清理），工作区干净。
 
 ## 2. 重要文件路径
 
@@ -61,7 +61,8 @@ py -m app.main
 # 或双击项目根目录的“启动软件.bat”
 
 # 打包 exe（阶段 4 使用）
-py -m PyInstaller --onefile --noconsole --name 历史剪贴板 app/main.py
+py -m PyInstaller --onefile --noconsole --name 历史剪贴板 --icon assets/app.ico --clean --noconfirm app/main.py
+# 若 dist 下的 exe 正在运行导致覆盖失败，可加 --distpath dist_new 输出到新目录
 
 # 更新开发日志
 .\scripts\update-devlog.ps1 -Title "完成阶段 1" -Body "数据层完成"
