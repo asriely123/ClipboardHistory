@@ -8,9 +8,12 @@ VALUE_NAME = "ClipboardHistory"
 
 
 def _launch_command() -> str:
-    """返回注册表启动命令：打包后为 exe，开发模式为 pythonw + main.py。"""
+    """返回注册表启动命令：优先使用打包后的 exe，避免以 pythonw 名义自启。"""
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}"'
+    exe = Path(__file__).resolve().parent.parent / "dist" / "历史剪贴板.exe"
+    if exe.is_file():
+        return f'"{exe}"'
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     launcher = pythonw if pythonw.exists() else Path(sys.executable)
     script = Path(__file__).resolve().parent / "main.py"

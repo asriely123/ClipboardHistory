@@ -61,7 +61,7 @@ py -m app.main
 # 或双击项目根目录的“启动软件.bat”
 
 # 打包 exe（阶段 4 使用）
-py -m PyInstaller --onefile --noconsole --name 历史剪贴板 --icon assets/app.ico --clean --noconfirm app/main.py
+py -m PyInstaller --onefile --noconsole --name 历史剪贴板 --icon assets/app.ico --version-file assets/version_info.txt --clean --noconfirm app/main.py
 # 若 dist 下的 exe 正在运行导致覆盖失败，可加 --distpath dist_new 输出到新目录
 
 # 更新开发日志
