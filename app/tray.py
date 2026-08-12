@@ -1,9 +1,11 @@
 """系统托盘：后台常驻与菜单。"""
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from app.icons import make_action_icon
 from app.storage import Storage
+from app.theme import COLORS
 
 RECORD_MODE_ITEMS = (
     ("正常记录", "all"),
@@ -26,9 +28,13 @@ class TrayIcon(QSystemTrayIcon):
         self.setToolTip("历史剪贴板")
 
         menu = QMenu()
+        menu.setCursor(Qt.CursorShape.PointingHandCursor)
         self._action_open = menu.addAction("打开主界面")
+        self._action_open.setIcon(make_action_icon("history", COLORS["accent"]))
 
         mode_menu = menu.addMenu("记录模式")
+        mode_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        mode_menu.setIcon(make_action_icon("settings", COLORS["accent"]))
         self._mode_actions: list[QAction] = []
         group = QActionGroup(mode_menu)
         group.setExclusive(True)
@@ -36,6 +42,13 @@ class TrayIcon(QSystemTrayIcon):
             action = QAction(label, mode_menu)
             action.setCheckable(True)
             action.setData(mode)
+            icon_name = {
+                "all": "history",
+                "text": "text",
+                "image": "image",
+                "paused": "pause",
+            }[mode]
+            action.setIcon(make_action_icon(icon_name, COLORS["accent"]))
             action.setChecked(storage.settings.record_mode == mode)
             group.addAction(action)
             mode_menu.addAction(action)
@@ -44,6 +57,7 @@ class TrayIcon(QSystemTrayIcon):
 
         menu.addSeparator()
         self._action_quit = menu.addAction("退出")
+        self._action_quit.setIcon(make_action_icon("power", COLORS["danger"]))
         self.setContextMenu(menu)
 
         self.activated.connect(self._on_activated)

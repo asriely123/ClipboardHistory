@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,10 +14,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
 from app.card_widget import THUMBNAIL_SIZE
+from app.icons import ICON_SIZES, make_action_icon, make_app_icon, save_app_ico
 from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
 from app.storage import SECONDS_PER_DAY, Settings, Storage
+from app.theme import APP_QSS, COLORS, ThemedCheckBox
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
@@ -43,7 +46,7 @@ class UITestCase(unittest.TestCase):
 
     def _make_png(self) -> bytes:
         image = QImage(32, 32, QImage.Format.Format_RGB32)
-        image.fill(QColor("#4A90D9"))
+        image.fill(QColor("#F4A0C0"))
         buffer = QBuffer()
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         image.save(buffer, "PNG")
@@ -51,6 +54,47 @@ class UITestCase(unittest.TestCase):
 
     def test_cards_render_all(self):
         self.assertEqual(len(self.window._cards), 3)
+
+    def test_pink_theme_tokens_are_applied(self):
+        self.assertEqual(COLORS["background"], "#FFF5F9")
+        self.assertEqual(COLORS["accent"], "#C8467A")
+        self.assertIn("QFrame#card", APP_QSS)
+        self.assertNotIn("#4A90D9", APP_QSS)
+
+    def test_application_and_action_icons_render(self):
+        app_icon = make_app_icon()
+        for size in ICON_SIZES:
+            self.assertFalse(app_icon.pixmap(size, size).isNull())
+        for name in (
+            "search",
+            "multi",
+            "settings",
+            "copy",
+            "pin",
+            "bookmark",
+            "note",
+            "trash",
+            "more",
+            "check",
+        ):
+            self.assertFalse(make_action_icon(name).pixmap(20, 20).isNull())
+
+    def test_generated_ico_contains_all_sizes(self):
+        ico_path = os.path.join(self._tmp.name, "app.ico")
+        self.assertTrue(save_app_ico(ico_path))
+        generated = Path(ico_path).read_bytes()
+        header = generated[:6]
+        self.assertEqual(int.from_bytes(header[0:2], "little"), 0)
+        self.assertEqual(int.from_bytes(header[2:4], "little"), 1)
+        self.assertEqual(int.from_bytes(header[4:6], "little"), len(ICON_SIZES))
+        dimensions = []
+        for index in range(len(ICON_SIZES)):
+            width = generated[6 + index * 16]
+            dimensions.append(256 if width == 0 else width)
+        self.assertEqual(tuple(dimensions), ICON_SIZES)
+
+        packaged_icon = Path(__file__).resolve().parents[1] / "assets" / "app.ico"
+        self.assertEqual(packaged_icon.read_bytes(), generated)
 
     def test_search_filters(self):
         self.window._search_edit.setText("苹果")
@@ -91,6 +135,13 @@ class UITestCase(unittest.TestCase):
         self.window._toggle_pin(self.text_id)
         self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
         self.assertEqual(self.window._cards[0].item_id, self.text_id)
+
+    def test_card_more_menu_exposes_management_actions(self):
+        card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        actions = [action for action in card._more_btn.menu().actions() if not action.isSeparator()]
+        self.assertEqual([action.text() for action in actions], ["置顶", "永久保存", "删除"])
+        actions[0].trigger()
+        self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
 
     def test_permanent_button_toggles(self):
         self.window._toggle_permanent(self.text_id)
@@ -156,7 +207,10 @@ class UITestCase(unittest.TestCase):
         dialog._on_copy_clicked()
         self.assertEqual(copied, [True])
         self.assertFalse(self.app.clipboard().image().isNull())
-        self.assertEqual(dialog._copy_btn.text(), "已复制 ✓")
+        self.assertEqual(dialog._copy_btn.text(), "已复制")
+        self.assertFalse(dialog._copy_btn.icon().isNull())
+        dialog._reset_copy_btn()
+        self.assertEqual(dialog._copy_btn.text(), "复制")
         dialog.close()
 
     def test_gif_card_thumbnail_static_and_copy(self):
@@ -223,12 +277,14 @@ class UITestCase(unittest.TestCase):
     def test_multi_mode_checkbox_visibility(self):
         self.window._set_multi_mode(True)
         card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        self.assertIsInstance(card._checkbox, ThemedCheckBox)
         self.assertFalse(card._checkbox.isHidden())
         self.window._set_multi_mode(False)
         self.assertTrue(card._checkbox.isHidden())
 
     def test_settings_custom_days_spin_empty_when_preset(self):
         dialog = SettingsDialog(self.storage)
+        self.assertIsInstance(dialog._auto_start_check, ThemedCheckBox)
         self.assertFalse(dialog._days_spin.isEnabled())
         self.assertEqual(dialog._days_spin.value(), 0)
         self.assertEqual(dialog._days_spin.text().strip(), "")

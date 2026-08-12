@@ -1,9 +1,9 @@
-"""设置窗口：保留天数、开机自启、暂停记录。"""
-from PySide6.QtCore import Signal
+"""设置窗口：记录模式、保留天数与开机自启。"""
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
+    QFrame,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import autostart
+from app.icons import apply_button_icon
 from app.storage import Settings, Storage
+from app.theme import ThemedCheckBox, apply_card_shadow
 
 PRESETS = (1, 3, 5, 7, 30)
 
@@ -29,19 +31,33 @@ class SettingsDialog(QDialog):
         self._storage = storage
         self.setWindowTitle("设置")
         self.setModal(True)
-        self.resize(420, 320)
+        self.resize(470, 410)
         self._build_ui()
         self._load_current()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        form = QFormLayout()
-        form.setSpacing(12)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(14)
+
+        record_title = QLabel("记录与保留")
+        record_title.setObjectName("section_title")
+        layout.addWidget(record_title)
+
+        record_group = QFrame()
+        record_group.setObjectName("settings_group")
+        apply_card_shadow(record_group, strength=22)
+        form = QFormLayout(record_group)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(14)
 
         self._preset_combo = QComboBox()
         for days in PRESETS:
             self._preset_combo.addItem(f"{days} 天", days)
         self._preset_combo.addItem("自定义…", "custom")
+        self._preset_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._preset_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         form.addRow("保留天数：", self._preset_combo)
 
         self._days_spin = QSpinBox()
@@ -51,26 +67,46 @@ class SettingsDialog(QDialog):
         self._days_spin.setEnabled(False)
         form.addRow("自定义天数：", self._days_spin)
 
-        self._auto_start_check = QCheckBox("开机自动启动")
-        form.addRow("", self._auto_start_check)
+        self._auto_start_check = ThemedCheckBox("开机自动启动")
 
         self._record_combo = QComboBox()
         self._record_combo.addItem("正常记录（文字+图片）", "all")
         self._record_combo.addItem("仅记录文字", "text")
         self._record_combo.addItem("仅记录图片", "image")
         self._record_combo.addItem("完全暂停记录", "paused")
+        self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._record_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         form.addRow("记录模式：", self._record_combo)
-        layout.addLayout(form)
+        layout.addWidget(record_group)
 
-        hint = QLabel(f"数据保存在：{self._storage.data_dir}")
+        system_title = QLabel("系统")
+        system_title.setObjectName("section_title")
+        layout.addWidget(system_title)
+
+        system_group = QFrame()
+        system_group.setObjectName("settings_group")
+        system_layout = QVBoxLayout(system_group)
+        system_layout.setContentsMargins(16, 14, 16, 14)
+        system_layout.setSpacing(10)
+        self._auto_start_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        system_layout.addWidget(self._auto_start_check)
+        hint = QLabel(f"本地数据位置：{self._storage.data_dir}")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#6B7280; font-size:12px;")
-        layout.addWidget(hint)
+        hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        hint.setObjectName("hint")
+        system_layout.addWidget(hint)
+        apply_card_shadow(system_group, strength=22)
+        layout.addWidget(system_group)
+        layout.addStretch(1)
 
         buttons = QHBoxLayout()
-        save_btn = QPushButton("保存")
+        save_btn = QPushButton("保存设置")
         save_btn.setObjectName("primary")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(save_btn, "check", "#FFFFFF")
         cancel_btn = QPushButton("取消")
+        cancel_btn.setObjectName("secondary")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         buttons.addStretch(1)
         buttons.addWidget(cancel_btn)
         buttons.addWidget(save_btn)

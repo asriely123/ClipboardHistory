@@ -1,9 +1,10 @@
-"""主窗口：淡蓝色卡片界面、搜索筛选、置顶删除、图片备注、设置入口。"""
+"""主窗口：淡粉卡片界面、搜索筛选、记录模式与批量操作。"""
 from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -18,10 +19,11 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from app.card_widget import CardWidget
+from app.icons import apply_button_icon, make_action_icon
 from app.image_preview_dialog import ImagePreviewDialog
 from app.settings_dialog import SettingsDialog
 from app.storage import Storage
-from app.utils import format_time
+from app.theme import COLORS, apply_card_shadow
 
 
 class MainWindow(QMainWindow):
@@ -38,7 +40,8 @@ class MainWindow(QMainWindow):
         self._selection: set[int] = set()
         self._anchor_idx: int | None = None
         self.setWindowTitle("历史剪贴板")
-        self.resize(940, 660)
+        self.resize(980, 700)
+        self.setMinimumSize(820, 560)
         self._build_ui()
         self._build_toast()
         self.refresh()
@@ -47,15 +50,23 @@ class MainWindow(QMainWindow):
         root = QWidget()
         self._root = root
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(16, 14, 16, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 12)
+        layout.setSpacing(14)
 
-        top = QHBoxLayout()
+        toolbar = QFrame()
+        toolbar.setObjectName("toolbar")
+        apply_card_shadow(toolbar, strength=24)
+        top = QHBoxLayout(toolbar)
+        top.setContentsMargins(12, 11, 12, 11)
         top.setSpacing(10)
         self._search_edit = QLineEdit()
         self._search_edit.setPlaceholderText("搜索文字或图片备注…")
         self._search_edit.setClearButtonEnabled(True)
-        self._search_edit.setFixedHeight(36)
+        self._search_edit.setFixedHeight(42)
+        self._search_edit.addAction(
+            make_action_icon("search", COLORS["accent"]),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
         self._search_edit.textChanged.connect(self.refresh)
         top.addWidget(self._search_edit, 1)
 
@@ -63,7 +74,9 @@ class MainWindow(QMainWindow):
         self._type_combo.addItem("全部", "all")
         self._type_combo.addItem("文字", "text")
         self._type_combo.addItem("图片", "image")
-        self._type_combo.setFixedHeight(36)
+        self._type_combo.setFixedHeight(42)
+        self._type_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._type_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._type_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self._type_combo)
 
@@ -71,7 +84,9 @@ class MainWindow(QMainWindow):
         self._permanent_combo.addItem("全部", "all")
         self._permanent_combo.addItem("仅临时", "temp")
         self._permanent_combo.addItem("仅永久", "permanent")
-        self._permanent_combo.setFixedHeight(36)
+        self._permanent_combo.setFixedHeight(42)
+        self._permanent_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._permanent_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._permanent_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self._permanent_combo)
 
@@ -80,34 +95,45 @@ class MainWindow(QMainWindow):
         self._record_combo.addItem("仅记录文字", "text")
         self._record_combo.addItem("仅记录图片", "image")
         self._record_combo.addItem("暂停记录", "paused")
-        self._record_combo.setFixedHeight(36)
+        self._record_combo.setFixedHeight(42)
+        self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._record_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._record_combo.currentIndexChanged.connect(self._on_record_mode_changed)
         top.addWidget(self._record_combo)
         self._update_record_ui()  # 启动时恢复上次保存的记录模式
 
         self._multi_btn = QPushButton("多选")
         self._multi_btn.setCheckable(True)
-        self._multi_btn.setFixedHeight(36)
+        self._multi_btn.setFixedHeight(42)
+        self._multi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(self._multi_btn, "multi", COLORS["accent"])
         self._multi_btn.toggled.connect(self._on_multi_toggled)
         top.addWidget(self._multi_btn)
 
-        settings_btn = QPushButton("设置")
-        settings_btn.setFixedHeight(36)
-        settings_btn.clicked.connect(self._open_settings)
-        top.addWidget(settings_btn)
-        layout.addLayout(top)
+        self._settings_btn = QPushButton("设置")
+        self._settings_btn.setFixedHeight(42)
+        self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(self._settings_btn, "settings", COLORS["accent"])
+        self._settings_btn.clicked.connect(self._open_settings)
+        top.addWidget(self._settings_btn)
+        layout.addWidget(toolbar)
 
-        self._selection_bar = QWidget()
+        self._selection_bar = QFrame()
+        self._selection_bar.setObjectName("selection_bar")
         selection_layout = QHBoxLayout(self._selection_bar)
-        selection_layout.setContentsMargins(2, 0, 2, 0)
+        selection_layout.setContentsMargins(12, 8, 10, 8)
         self._selection_label = QLabel("已选 0 项")
-        self._selection_label.setStyleSheet("color:#4A90D9; font-weight:bold;")
+        self._selection_label.setObjectName("selection_count")
         self._delete_selected_btn = QPushButton("删除所选")
         self._delete_selected_btn.setObjectName("danger")
         self._delete_selected_btn.setEnabled(False)
+        self._delete_selected_btn.setCursor(Qt.CursorShape.ForbiddenCursor)
+        apply_button_icon(self._delete_selected_btn, "trash", COLORS["danger"])
         self._delete_selected_btn.clicked.connect(self._delete_selected)
         self._exit_multi_btn = QPushButton("退出多选")
         self._exit_multi_btn.setObjectName("secondary")
+        self._exit_multi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(self._exit_multi_btn, "multi", COLORS["accent"])
         self._exit_multi_btn.clicked.connect(lambda: self._set_multi_mode(False))
         selection_layout.addWidget(self._selection_label)
         selection_layout.addStretch(1)
@@ -121,8 +147,8 @@ class MainWindow(QMainWindow):
         self._scroll_container = QWidget()
         self._scroll_container.setObjectName("scroll_container")
         self._cards_layout = QVBoxLayout(self._scroll_container)
-        self._cards_layout.setContentsMargins(2, 2, 8, 2)
-        self._cards_layout.setSpacing(10)
+        self._cards_layout.setContentsMargins(8, 6, 12, 12)
+        self._cards_layout.setSpacing(12)
         self._cards_layout.addStretch(1)
         self._scroll.setWidget(self._scroll_container)
         layout.addWidget(self._scroll, 1)
@@ -162,10 +188,30 @@ class MainWindow(QMainWindow):
         self._cards = []
 
         if not items:
-            empty = QLabel("没有找到匹配的记录" if search else "暂无记录，复制内容后会自动显示在这里")
-            empty.setObjectName("empty")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setMinimumHeight(140)
+            is_filtered = bool(search) or item_type != "all" or permanent_filter != "all"
+            empty = QFrame()
+            empty.setObjectName("settings_group")
+            empty.setMinimumHeight(180)
+            empty_layout = QVBoxLayout(empty)
+            empty_layout.setContentsMargins(24, 24, 24, 24)
+            empty_layout.setSpacing(12)
+            empty_layout.addStretch(1)
+            empty_icon = QLabel()
+            empty_icon.setObjectName("empty_icon")
+            empty_icon.setFixedSize(56, 56)
+            empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_icon.setPixmap(make_action_icon("history", COLORS["accent"]).pixmap(28, 28))
+            empty_layout.addWidget(empty_icon, 0, Qt.AlignmentFlag.AlignCenter)
+            empty_text = QLabel(
+                "没有符合当前搜索或筛选条件的记录"
+                if is_filtered
+                else "暂无记录，复制文字或图片后会自动显示在这里"
+            )
+            empty_text.setObjectName("empty")
+            empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_layout.addWidget(empty_text)
+            empty_layout.addStretch(1)
+            apply_card_shadow(empty, strength=22)
             self._cards_layout.insertWidget(0, empty)
             self._cards.append(empty)
         else:
@@ -196,7 +242,7 @@ class MainWindow(QMainWindow):
         self._toast.setText(text)
         self._toast.adjustSize()
         x = (self._root.width() - self._toast.width()) // 2
-        y = self._root.height() - self._toast.height() - 24
+        y = self._root.height() - self._toast.height() - 34
         self._toast.move(max(x, 8), max(y, 8))
         self._toast.show()
         self._toast.raise_()
@@ -259,7 +305,12 @@ class MainWindow(QMainWindow):
         box.setText(text)
         box.setIcon(QMessageBox.Icon.Warning)
         yes_btn = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        yes_btn.setObjectName("danger")
+        yes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(yes_btn, "trash", COLORS["danger"])
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        cancel_btn.setObjectName("secondary")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         box.exec()
         return box.clickedButton() is yes_btn
 
@@ -273,7 +324,8 @@ class MainWindow(QMainWindow):
         self._multi_btn.blockSignals(True)
         self._multi_btn.setChecked(self._multi_mode)
         self._multi_btn.blockSignals(False)
-        self._multi_btn.setText("退出多选" if self._multi_mode else "多选")
+        # 退出入口已固定在多选操作栏；工具栏文字保持不变，避免控件变宽挤出“设置”。
+        self._multi_btn.setText("多选")
         self._selection_bar.setVisible(self._multi_mode)
         self._selection.clear()
         self._anchor_idx = None
@@ -317,6 +369,9 @@ class MainWindow(QMainWindow):
         count = len(self._selection)
         self._selection_label.setText(f"已选 {count} 项")
         self._delete_selected_btn.setEnabled(count > 0)
+        self._delete_selected_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor if count > 0 else Qt.CursorShape.ForbiddenCursor
+        )
 
     def _delete_selected(self) -> None:
         if not self._selection:

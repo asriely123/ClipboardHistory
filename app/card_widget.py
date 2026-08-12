@@ -1,10 +1,12 @@
-"""历史记录卡片：类型图标、内容预览、时间与操作按钮。"""
+"""历史记录卡片：内容预览、状态徽章与带图标操作。"""
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent, QPixmap
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout
 
+from app.icons import apply_button_icon, make_action_icon
+from app.theme import COLORS, ThemedCheckBox, apply_card_shadow
 from app.utils import format_time
 
 THUMBNAIL_SIZE = 160
@@ -27,7 +29,7 @@ class ClickableLabel(QLabel):
 
 
 class CardWidget(QFrame):
-    """单条历史记录卡片，单击卡片即复制内容。"""
+    """单条历史记录卡片；普通单击不复制，多选模式下用于选中。"""
 
     copy_requested = Signal(int)
     pin_requested = Signal(int)
@@ -48,16 +50,17 @@ class CardWidget(QFrame):
         self._checkbox = None
         self._selected = False
         self._permanent_btn = None
+        self._more_btn = None
         self.setObjectName("card")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        apply_card_shadow(self)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(14)
 
         # 多选勾选框（默认隐藏）
-        self._checkbox = QCheckBox()
-        self._checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._checkbox = ThemedCheckBox()
         self._checkbox.toggled.connect(
             lambda checked: self.selection_changed.emit(self.item_id, bool(checked))
         )
@@ -67,13 +70,14 @@ class CardWidget(QFrame):
         # 类型图标或图片缩略图
         if item["type"] == "image":
             self._thumbnail = ClickableLabel()
+            self._thumbnail.setObjectName("thumbnail")
             self._thumbnail.setFixedSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
             self._thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
             self._thumbnail.setToolTip("点击查看大图")
             pixmap = QPixmap(str(images_dir / item["image_path"]))
             if pixmap.isNull():
-                self._thumbnail.setText("图")
+                self._thumbnail.setPixmap(make_action_icon("image").pixmap(42, 42))
             else:
                 self._thumbnail.setPixmap(
                     pixmap.scaled(
@@ -86,15 +90,16 @@ class CardWidget(QFrame):
             self._thumbnail.clicked.connect(lambda: self.image_preview_requested.emit(self.item_id))
             layout.addWidget(self._thumbnail)
         else:
-            badge = QLabel("文")
+            badge = QLabel()
             badge.setObjectName("type_badge")
-            badge.setFixedSize(40, 40)
+            badge.setFixedSize(44, 44)
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setPixmap(make_action_icon("text").pixmap(22, 22))
             layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
 
         # 内容与时间
         content_box = QVBoxLayout()
-        content_box.setSpacing(4)
+        content_box.setSpacing(7)
         if item["type"] == "text":
             self._preview = QLabel(item["content"] or "")
             self._preview.setWordWrap(True)
@@ -105,74 +110,97 @@ class CardWidget(QFrame):
                 self._expand_btn.setObjectName("expand")
                 self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 self._expand_btn.setFixedHeight(26)
+                apply_button_icon(self._expand_btn, "chevron_down", COLORS["accent"])
                 self._expand_btn.clicked.connect(self._toggle_expand)
                 content_box.addWidget(self._expand_btn, 0, Qt.AlignmentFlag.AlignLeft)
         else:
             title_row = QHBoxLayout()
             title_row.setSpacing(6)
             image_title = QLabel("图片")
-            image_title.setStyleSheet("font-weight:bold;")
+            image_title.setObjectName("card_title")
             title_row.addWidget(image_title)
             if str(item.get("image_path") or "").lower().endswith(".gif"):
                 gif_badge = QLabel("GIF")
-                gif_badge.setStyleSheet(
-                    "background:#4A90D9; color:white; border-radius:4px; padding:1px 6px; font-size:11px;"
-                )
+                gif_badge.setObjectName("gif_badge")
                 title_row.addWidget(gif_badge)
             title_row.addStretch(1)
             content_box.addLayout(title_row)
         if item["note"]:
-            note_label = QLabel(f"备注：{item['note']}")
+            note_label = QLabel(f"备注 · {item['note']}")
             note_label.setWordWrap(True)
-            note_label.setStyleSheet("color:#4A90D9; font-size:12px;")
+            note_label.setObjectName("note")
             content_box.addWidget(note_label)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
         if item["pinned"]:
-            pin_label = QLabel("★ 已置顶")
-            pin_label.setStyleSheet("color:#F59E0B; font-size:12px; font-weight:bold;")
-            content_box.addWidget(pin_label)
+            pin_label = QLabel("已置顶")
+            pin_label.setObjectName("pin_badge")
+            status_row.addWidget(pin_label)
         if item.get("permanent"):
             permanent_label = QLabel("永久保存")
-            permanent_label.setStyleSheet("color:#16A34A; font-size:12px; font-weight:bold;")
-            content_box.addWidget(permanent_label)
+            permanent_label.setObjectName("permanent_badge")
+            status_row.addWidget(permanent_label)
+        status_row.addStretch(1)
+        if item["pinned"] or item.get("permanent"):
+            content_box.addLayout(status_row)
         time_label = QLabel(format_time(item["updated_at"]))
-        time_label.setStyleSheet("color:#6B7280; font-size:12px;")
+        time_label.setObjectName("meta")
         content_box.addWidget(time_label)
         content_box.addStretch(1)
         layout.addLayout(content_box, 1)
 
-        # 操作按钮
+        # 操作区：复制保持可见，低频管理动作收进稳定的“更多”入口。
         buttons = QVBoxLayout()
-        buttons.setSpacing(6)
+        buttons.setSpacing(8)
         copy_btn = QPushButton("复制")
         copy_btn.setObjectName("primary")
         copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.setMinimumWidth(112)
+        apply_button_icon(copy_btn, "copy", "#FFFFFF")
         copy_btn.clicked.connect(lambda: self.copy_requested.emit(self.item_id))
         buttons.addWidget(copy_btn)
 
-        pin_btn = QPushButton("取消置顶" if item["pinned"] else "置顶")
-        pin_btn.setObjectName("pin_active" if item["pinned"] else "secondary")
-        pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        pin_btn.clicked.connect(lambda: self.pin_requested.emit(self.item_id))
-        buttons.addWidget(pin_btn)
+        more_menu = QMenu(self)
+        more_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        pin_action = more_menu.addAction("取消置顶" if item["pinned"] else "置顶")
+        pin_action.setIcon(make_action_icon("pin", COLORS["pin"] if item["pinned"] else COLORS["accent"]))
+        pin_action.triggered.connect(lambda _checked=False: self.pin_requested.emit(self.item_id))
 
-        self._permanent_btn = QPushButton("取消永久保存" if item.get("permanent") else "永久保存")
-        self._permanent_btn.setObjectName("permanent_active" if item.get("permanent") else "secondary")
-        self._permanent_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._permanent_btn.clicked.connect(lambda: self.permanent_requested.emit(self.item_id))
-        buttons.addWidget(self._permanent_btn)
+        self._permanent_btn = more_menu.addAction(
+            "取消永久保存" if item.get("permanent") else "永久保存"
+        )
+        self._permanent_btn.setIcon(
+            make_action_icon(
+                "bookmark",
+                COLORS["success"] if item.get("permanent") else COLORS["accent"],
+            )
+        )
+        self._permanent_btn.triggered.connect(
+            lambda _checked=False: self.permanent_requested.emit(self.item_id)
+        )
 
         if item["type"] == "image":
-            note_btn = QPushButton("备注")
-            note_btn.setObjectName("secondary")
-            note_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            note_btn.clicked.connect(lambda: self.note_requested.emit(self.item_id))
-            buttons.addWidget(note_btn)
+            note_action = more_menu.addAction("编辑备注")
+            note_action.setIcon(make_action_icon("note", COLORS["accent"]))
+            note_action.triggered.connect(
+                lambda _checked=False: self.note_requested.emit(self.item_id)
+            )
 
-        delete_btn = QPushButton("删除")
-        delete_btn.setObjectName("danger")
-        delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        delete_btn.clicked.connect(lambda: self.delete_requested.emit(self.item_id))
-        buttons.addWidget(delete_btn)
+        more_menu.addSeparator()
+        delete_action = more_menu.addAction("删除")
+        delete_action.setIcon(make_action_icon("trash", COLORS["danger"]))
+        delete_action.triggered.connect(
+            lambda _checked=False: self.delete_requested.emit(self.item_id)
+        )
+
+        self._more_btn = QPushButton("更多")
+        self._more_btn.setObjectName("secondary")
+        self._more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_btn.setMinimumWidth(112)
+        apply_button_icon(self._more_btn, "more", COLORS["accent"])
+        self._more_btn.setMenu(more_menu)
+        buttons.addWidget(self._more_btn)
+        buttons.addStretch(1)
         layout.addLayout(buttons)
 
     @staticmethod
@@ -186,14 +214,19 @@ class CardWidget(QFrame):
         if self._expanded:
             self._preview.setMaximumHeight(16777215)
             self._expand_btn.setText("收起")
+            apply_button_icon(self._expand_btn, "chevron_up", COLORS["accent"])
         else:
             self._preview.setMaximumHeight(64)
             self._expand_btn.setText("展开")
+            apply_button_icon(self._expand_btn, "chevron_down", COLORS["accent"])
 
     def set_selection_mode(self, enabled: bool) -> None:
         """多选模式下显示勾选框。"""
         if self._checkbox is not None:
             self._checkbox.setVisible(bool(enabled))
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+        )
 
     def set_selected(self, checked: bool) -> None:
         """设置勾选状态，并同步卡片高亮样式。"""
