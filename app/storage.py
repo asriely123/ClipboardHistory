@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import logging.handlers
 import os
 import sqlite3
 import time
@@ -31,6 +32,10 @@ VALID_TYPES = ("text", "image")
 SECONDS_PER_DAY = 86400.0
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff"}
 RECORD_MODES = ("all", "text", "image", "paused")
+MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024  # 20 MB
+DELETE_BATCH_SIZE = 500
+LOG_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
+LOG_BACKUP_COUNT = 3
 
 
 def default_data_dir() -> Path:
@@ -49,6 +54,11 @@ def _bytes_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _escape_like(keyword: str) -> str:
+    """转义 SQLite LIKE 通配符，避免 % / _ 被误当作通配符。"""
+    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @dataclass
 class Settings:
     """软件设置。"""
@@ -56,6 +66,18 @@ class Settings:
     retention_days: int = DEFAULT_RETENTION_DAYS
     auto_start: bool = False
     record_mode: str = "all"  # all=正常 / text=仅文字 / image=仅图片 / paused=完全暂停
+
+    def __post_init__(self) -> None:
+        try:
+            days = int(self.retention_days)
+        except (TypeError, ValueError):
+            days = DEFAULT_RETENTION_DAYS
+        if not (MIN_RETENTION_DAYS <= days <= MAX_RETENTION_DAYS):
+            days = DEFAULT_RETENTION_DAYS
+        self.retention_days = days
+        self.auto_start = bool(self.auto_start)
+        mode = str(self.record_mode or "").strip().lower()
+        self.record_mode = mode if mode in RECORD_MODES else "all"
 
     @property
     def paused(self) -> bool:
@@ -112,25 +134,32 @@ class Storage:
         self.images_dir.mkdir(parents=True, exist_ok=True)
 
     def _init_db(self) -> None:
-        self._execute(
-            """
-            CREATE TABLE IF NOT EXISTS items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                type TEXT NOT NULL CHECK (type IN ('text', 'image')),
-                content TEXT,
-                content_hash TEXT NOT NULL,
-                note TEXT NOT NULL DEFAULT '',
-                image_path TEXT,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                permanent INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    type TEXT NOT NULL CHECK (type IN ('text', 'image')),
+                    content TEXT,
+                    content_hash TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    image_path TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    permanent INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
             )
-            """
-        )
-        self._execute("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC)")
-        self._execute("CREATE INDEX IF NOT EXISTS idx_items_type ON items(type)")
-        self._execute("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_items_type ON items(type)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_items_content_hash ON items(content_hash)")
+            conn.commit()
+        finally:
+            conn.close()
         self._migrate_schema()
 
     def _migrate_schema(self) -> None:
@@ -143,7 +172,6 @@ class Storage:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
     def _fetch(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
@@ -190,6 +218,9 @@ class Storage:
         """新增图片记录；GIF 等格式保存原始字节，默认保存为 PNG；重复内容只更新时间。"""
         if not image_bytes:
             return None
+        if len(image_bytes) > MAX_IMAGE_FILE_BYTES:
+            logger.warning("忽略超大图片：%d 字节（上限 %d 字节）", len(image_bytes), MAX_IMAGE_FILE_BYTES)
+            return None
         ext = str(extension).lower().lstrip(".") or "png"
         if ext not in IMAGE_EXTENSIONS:
             ext = "png"
@@ -234,8 +265,8 @@ class Storage:
         params: list[Any] = []
         keyword = (search or "").strip()
         if keyword:
-            like = f"%{keyword}%"
-            where.append("(content LIKE ? OR note LIKE ?)")
+            like = f"%{_escape_like(keyword)}%"
+            where.append(r"(content LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\')")
             params.extend([like, like])
         if item_type in VALID_TYPES:
             where.append("type = ?")
@@ -297,36 +328,70 @@ class Storage:
         return True
 
     def delete_items(self, item_ids: Sequence[int]) -> int:
-        """批量删除记录并清理图片文件，返回删除数量。"""
-        ids = [int(i) for i in item_ids]
+        """批量删除记录并清理图片文件，返回删除数量（单事务 + 分批）。"""
+        ids = list(dict.fromkeys(int(i) for i in item_ids))
         if not ids:
             return 0
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self._fetch(f"SELECT id, image_path FROM items WHERE id IN ({placeholders})", ids)
-        if not rows:
-            return 0
-        self._execute(f"DELETE FROM items WHERE id IN ({placeholders})", ids)
-        for row in rows:
-            if row["image_path"]:
-                self._remove_image_file(row["image_path"])
-        return len(rows)
+        image_paths: list[str] = []
+        deleted = 0
+        conn = self._connect()
+        try:
+            for start in range(0, len(ids), DELETE_BATCH_SIZE):
+                chunk = ids[start : start + DELETE_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT image_path FROM items WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                if not rows:
+                    continue
+                cur = conn.execute(
+                    f"DELETE FROM items WHERE id IN ({placeholders})",
+                    chunk,
+                )
+                deleted += cur.rowcount
+                for row in rows:
+                    if row["image_path"]:
+                        image_paths.append(row["image_path"])
+            conn.commit()
+        finally:
+            conn.close()
+        for path in image_paths:
+            self._remove_image_file(path)
+        return deleted
 
     def cleanup_expired(self, now: Optional[float] = None) -> int:
         """删除超过保留天数且未永久保存的记录并清理图片文件，返回删除数量。"""
-        ts = time.time() if now is None else float(now)
-        cutoff = ts - float(self.settings.retention_days) * SECONDS_PER_DAY
-        rows = self._fetch(
-            "SELECT id, image_path FROM items WHERE updated_at < ? AND permanent = 0",
-            (cutoff,),
-        )
-        if not rows:
+        days = self.settings.retention_days
+        if not isinstance(days, int) or days < MIN_RETENTION_DAYS:
+            logger.warning("保留天数异常（%r），跳过本次自动清理", days)
             return 0
-        self._execute("DELETE FROM items WHERE updated_at < ? AND permanent = 0", (cutoff,))
-        logger.info("保留清理：删除 %d 条过期记录", len(rows))
-        for row in rows:
-            if row["image_path"]:
-                self._remove_image_file(row["image_path"])
-        return len(rows)
+        ts = time.time() if now is None else float(now)
+        cutoff = ts - float(days) * SECONDS_PER_DAY
+        image_paths: list[str] = []
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, image_path FROM items WHERE updated_at < ? AND permanent = 0",
+                (cutoff,),
+            ).fetchall()
+            if not rows:
+                return 0
+            cur = conn.execute(
+                "DELETE FROM items WHERE updated_at < ? AND permanent = 0",
+                (cutoff,),
+            )
+            conn.commit()
+            removed = cur.rowcount
+            for row in rows:
+                if row["image_path"]:
+                    image_paths.append(row["image_path"])
+        finally:
+            conn.close()
+        logger.info("保留清理：删除 %d 条过期记录", removed)
+        for path in image_paths:
+            self._remove_image_file(path)
+        return removed
 
     def _remove_image_file(self, image_path: str) -> None:
         name = Path(image_path).name  # 只取文件名，防止路径穿越
@@ -363,15 +428,25 @@ class Storage:
 
 
 def configure_logging(data_dir: Optional[str | Path] = None) -> logging.Logger:
-    """配置运行日志，输出到数据目录下的 runtime.log。"""
+    """配置运行日志，输出到数据目录下的 runtime.log（带大小轮转）。"""
     base = Path(data_dir).expanduser() if data_dir else default_data_dir()
     base.mkdir(parents=True, exist_ok=True)
-    log_path = str(base / LOG_FILENAME)
+    log_path = (base / LOG_FILENAME).resolve()
     root = logging.getLogger()
     for handler in root.handlers:
-        if isinstance(handler, logging.FileHandler) and getattr(handler, "baseFilename", "") == log_path:
-            return logging.getLogger(__name__)
-    handler = logging.FileHandler(log_path, encoding="utf-8")
+        if isinstance(handler, logging.FileHandler):
+            existing = getattr(handler, "baseFilename", "")
+            try:
+                if existing and Path(existing).resolve() == log_path:
+                    return logging.getLogger(__name__)
+            except OSError:
+                continue
+    handler = logging.handlers.RotatingFileHandler(
+        str(log_path),
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.setLevel(logging.INFO)
     root.addHandler(handler)

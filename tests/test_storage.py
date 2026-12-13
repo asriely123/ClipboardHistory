@@ -1,10 +1,14 @@
 import json
+import logging
+import logging.handlers
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from app.storage import DEFAULT_RETENTION_DAYS, SECONDS_PER_DAY, Settings, Storage
+from app import storage as storage_mod
+from app.storage import DEFAULT_RETENTION_DAYS, SECONDS_PER_DAY, Settings, Storage, configure_logging
 
 
 class StorageTestCase(unittest.TestCase):
@@ -289,6 +293,65 @@ class StorageTestCase(unittest.TestCase):
         item_id = self.storage.add_image(b"weird-data", extension="exe")
         item = self.storage.get_item(item_id)
         self.assertTrue(item["image_path"].endswith(".png"))
+
+    def test_settings_rejects_zero_or_out_of_range_retention_days(self):
+        self.assertEqual(Settings(retention_days=0).retention_days, DEFAULT_RETENTION_DAYS)
+        self.assertEqual(Settings(retention_days=-5).retention_days, DEFAULT_RETENTION_DAYS)
+        self.assertEqual(Settings(retention_days=99999).retention_days, DEFAULT_RETENTION_DAYS)
+
+    def test_cleanup_skips_when_retention_days_tampered_to_zero(self):
+        now = 1_000_000.0
+        self.storage.add_text("保留我", now=now - 10)
+        self.storage.settings.retention_days = 0
+        self.assertEqual(self.storage.cleanup_expired(now=now), 0)
+        self.assertEqual(self.storage.count_items(), 1)
+
+    def test_content_hash_index_exists(self):
+        rows = self.storage._fetch(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'items'"
+        )
+        names = {row["name"] for row in rows}
+        self.assertIn("idx_items_content_hash", names)
+
+    def test_search_escapes_like_wildcards(self):
+        self.storage.add_text("进度 100% 完成")
+        self.storage.add_text("普通进度完成")
+        self.storage.add_text("user_name 字段")
+        self.storage.add_text("username 字段")
+
+        percent_hits = self.storage.get_items(search="%")
+        self.assertEqual([r["content"] for r in percent_hits], ["进度 100% 完成"])
+
+        underscore_hits = self.storage.get_items(search="_")
+        self.assertEqual([r["content"] for r in underscore_hits], ["user_name 字段"])
+
+    def test_delete_items_large_batch_and_duplicates(self):
+        ids = [self.storage.add_text(f"批量项-{i}") for i in range(620)]
+        self.assertEqual(self.storage.count_items(), 620)
+        deleted = self.storage.delete_items(ids + ids[:10])
+        self.assertEqual(deleted, 620)
+        self.assertEqual(self.storage.count_items(), 0)
+
+    def test_add_image_skips_oversized_bytes(self):
+        with patch.object(storage_mod, "MAX_IMAGE_FILE_BYTES", 16):
+            self.assertIsNone(self.storage.add_image(b"x" * 32))
+        self.assertEqual(self.storage.count_items(), 0)
+        self.assertEqual(list(self.storage.images_dir.iterdir()), [])
+
+    def test_configure_logging_uses_rotating_handler_and_deduplicates(self):
+        root = logging.getLogger()
+        before = list(root.handlers)
+        try:
+            configure_logging(self.data_dir)
+            configure_logging(self.data_dir)
+            added = [h for h in root.handlers if h not in before]
+            self.assertEqual(len(added), 1)
+            self.assertIsInstance(added[0], logging.handlers.RotatingFileHandler)
+        finally:
+            for handler in list(root.handlers):
+                if handler not in before:
+                    root.removeHandler(handler)
+                    handler.close()
 
 
 if __name__ == "__main__":

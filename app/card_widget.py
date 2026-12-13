@@ -16,14 +16,15 @@ LONG_TEXT_NEWLINES = 2
 
 
 class ClickableLabel(QLabel):
-    """可点击的标签，点击图片区域时发出信号。"""
+    """可点击的标签，点击图片区域时发出信号（携带 Shift 键状态）。"""
 
-    clicked = Signal()
+    clicked = Signal(bool)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-            event.accept()  # 阻止事件冒泡到卡片，避免同时触发复制
+            shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self.clicked.emit(shift_held)
+            event.accept()  # 阻止事件冒泡到卡片，由卡片统一分流预览或多选
             return
         super().mousePressEvent(event)
 
@@ -48,6 +49,7 @@ class CardWidget(QFrame):
         self._thumbnail = None
         self._preview = None
         self._checkbox = None
+        self._selection_mode = False
         self._selected = False
         self._permanent_btn = None
         self._more_btn = None
@@ -75,7 +77,8 @@ class CardWidget(QFrame):
             self._thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
             self._thumbnail.setToolTip("点击查看大图")
-            pixmap = QPixmap(str(images_dir / item["image_path"]))
+            raw_image_path = item.get("image_path")
+            pixmap = QPixmap(str(images_dir / raw_image_path)) if raw_image_path else QPixmap()
             if pixmap.isNull():
                 self._thumbnail.setPixmap(make_action_icon("image").pixmap(42, 42))
             else:
@@ -87,7 +90,7 @@ class CardWidget(QFrame):
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
-            self._thumbnail.clicked.connect(lambda: self.image_preview_requested.emit(self.item_id))
+            self._thumbnail.clicked.connect(self._on_thumbnail_clicked)
             layout.addWidget(self._thumbnail)
         else:
             badge = QLabel()
@@ -220,12 +223,21 @@ class CardWidget(QFrame):
             self._expand_btn.setText("展开")
             apply_button_icon(self._expand_btn, "chevron_down", COLORS["accent"])
 
+    def _on_thumbnail_clicked(self, shift_held: bool) -> None:
+        if self._selection_mode:
+            self.card_clicked.emit(self.item_id, shift_held)
+        else:
+            self.image_preview_requested.emit(self.item_id)
+
     def set_selection_mode(self, enabled: bool) -> None:
         """多选模式下显示勾选框。"""
+        self._selection_mode = bool(enabled)
         if self._checkbox is not None:
-            self._checkbox.setVisible(bool(enabled))
+            self._checkbox.setVisible(self._selection_mode)
+        if self._thumbnail is not None:
+            self._thumbnail.setToolTip("点击勾选此记录" if self._selection_mode else "点击查看大图")
         self.setCursor(
-            Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
+            Qt.CursorShape.PointingHandCursor if self._selection_mode else Qt.CursorShape.ArrowCursor
         )
 
     def set_selected(self, checked: bool) -> None:

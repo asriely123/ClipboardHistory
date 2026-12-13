@@ -67,19 +67,26 @@ class ImagePreviewDialog(QDialog):
     def _max_size(self) -> QSize:
         screen = self.screen() or QApplication.primaryScreen()
         available = screen.availableGeometry()
-        max_w = min(MAX_PREVIEW_WIDTH, available.width() - 80)
-        max_h = int(available.height() * MAX_PREVIEW_HEIGHT_RATIO) - 80
+        max_w = max(120, min(MAX_PREVIEW_WIDTH, available.width() - 80))
+        max_h = max(120, int(available.height() * MAX_PREVIEW_HEIGHT_RATIO) - 80)
         return QSize(max_w, max_h)
 
     def _scaled_size(self, source: QSize) -> QSize:
         limit = self._max_size()
         if source.width() <= 0 or source.height() <= 0:
             return limit
+        if source.width() <= limit.width() and source.height() <= limit.height():
+            return source
         return source.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio)
 
     def _scaled_pixmap(self, pixmap: QPixmap) -> QPixmap:
+        if pixmap.isNull():
+            return pixmap
+        target = self._scaled_size(pixmap.size())
+        if target == pixmap.size():
+            return pixmap
         return pixmap.scaled(
-            self._scaled_size(pixmap.size()),
+            target,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )

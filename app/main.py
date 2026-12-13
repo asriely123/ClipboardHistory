@@ -14,6 +14,7 @@ from app.clipboard_watcher import ClipboardWatcher
 from app.hotkey import HotkeyManager
 from app.icons import make_app_icon
 from app.main_window import MainWindow
+from app.single_instance import SingleInstanceGuard
 from app.storage import Storage, configure_logging
 from app.theme import APP_QSS
 from app.tray import TrayIcon
@@ -30,29 +31,41 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("历史剪贴板")
     app.setQuitOnLastWindowClosed(False)
+
+    instance_guard = SingleInstanceGuard(parent=app)
+    if not instance_guard.acquire():
+        return 0
+
     app.setStyleSheet(APP_QSS)
     icon = make_app_icon()
     app.setWindowIcon(icon)
 
     storage = Storage()
-    watcher = ClipboardWatcher(storage)
-    window = MainWindow(storage)
+    watcher = ClipboardWatcher(storage, parent=app)
+    window = MainWindow(storage, watcher=watcher)
     window.setWindowIcon(icon)
+    instance_guard.activate_requested.connect(window.show_and_raise)
 
     # 保留天数自动清理：启动立即执行一次，之后每小时执行一次
-    cleanup_timer = start_cleanup_scheduler(storage, window, parent=app)
+    start_cleanup_scheduler(storage, window, parent=app)
 
-    tray = TrayIcon(icon, window, storage)
+    tray = TrayIcon(icon, window, storage, parent=app)
     tray.show()
 
     window.record_mode_changed.connect(tray.set_record_mode)
     tray.record_mode_changed.connect(window.set_record_mode)
     watcher.record_added.connect(window.refresh)
 
-    hotkey = HotkeyManager()
+    hotkey = HotkeyManager(parent=app)
     hotkey.toggled.connect(window.toggle_visible)
     hotkey.start()
 
+    def _cleanup_on_quit() -> None:
+        hotkey.stop()
+        tray.hide()
+        instance_guard.close()
+
+    app.aboutToQuit.connect(_cleanup_on_quit)
     tray.quit_requested.connect(window.request_quit)
     tray.quit_requested.connect(app.quit)
 

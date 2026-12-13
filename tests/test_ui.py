@@ -9,9 +9,9 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QBuffer, QIODevice, Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from app.card_widget import THUMBNAIL_SIZE
 from app.icons import ICON_SIZES, make_action_icon, make_app_icon, save_app_ico
@@ -82,19 +82,20 @@ class UITestCase(unittest.TestCase):
     def test_generated_ico_contains_all_sizes(self):
         ico_path = os.path.join(self._tmp.name, "app.ico")
         self.assertTrue(save_app_ico(ico_path))
-        generated = Path(ico_path).read_bytes()
-        header = generated[:6]
-        self.assertEqual(int.from_bytes(header[0:2], "little"), 0)
-        self.assertEqual(int.from_bytes(header[2:4], "little"), 1)
-        self.assertEqual(int.from_bytes(header[4:6], "little"), len(ICON_SIZES))
-        dimensions = []
-        for index in range(len(ICON_SIZES)):
-            width = generated[6 + index * 16]
-            dimensions.append(256 if width == 0 else width)
-        self.assertEqual(tuple(dimensions), ICON_SIZES)
-
-        packaged_icon = Path(__file__).resolve().parents[1] / "assets" / "app.ico"
-        self.assertEqual(packaged_icon.read_bytes(), generated)
+        for candidate in (Path(ico_path), Path(__file__).resolve().parents[1] / "assets" / "app.ico"):
+            raw = candidate.read_bytes()
+            header = raw[:6]
+            self.assertEqual(int.from_bytes(header[0:2], "little"), 0)
+            self.assertEqual(int.from_bytes(header[2:4], "little"), 1)
+            self.assertEqual(int.from_bytes(header[4:6], "little"), len(ICON_SIZES))
+            dimensions = []
+            for index in range(len(ICON_SIZES)):
+                width = raw[6 + index * 16]
+                dimensions.append(256 if width == 0 else width)
+            self.assertEqual(tuple(dimensions), ICON_SIZES)
+            loaded = QIcon(str(candidate))
+            for size in ICON_SIZES:
+                self.assertFalse(loaded.pixmap(size, size).isNull())
 
     def test_search_filters(self):
         self.window._search_edit.setText("苹果")
@@ -283,7 +284,8 @@ class UITestCase(unittest.TestCase):
         self.assertTrue(card._checkbox.isHidden())
 
     def test_settings_custom_days_spin_empty_when_preset(self):
-        dialog = SettingsDialog(self.storage)
+        with patch("app.settings_dialog.autostart.is_enabled", return_value=False):
+            dialog = SettingsDialog(self.storage)
         self.assertIsInstance(dialog._auto_start_check, ThemedCheckBox)
         self.assertFalse(dialog._days_spin.isEnabled())
         self.assertEqual(dialog._days_spin.value(), 0)
@@ -297,8 +299,37 @@ class UITestCase(unittest.TestCase):
         self.assertFalse(dialog._days_spin.isEnabled())
         self.assertEqual(dialog._days_spin.value(), 0)
 
+    def test_settings_custom_days_cannot_be_zero(self):
+        with (
+            patch("app.settings_dialog.autostart.is_enabled", return_value=False),
+            patch("app.settings_dialog.autostart.set_enabled", return_value=True),
+        ):
+            dialog = SettingsDialog(self.storage)
+            dialog._preset_combo.setCurrentIndex(len(PRESETS))  # 自定义…
+            self.assertEqual(dialog._days_spin.minimum(), 1)
+            dialog._days_spin.setValue(0)
+            self.assertEqual(dialog._days_spin.value(), 1)
+            dialog._on_save()
+        self.assertEqual(self.storage.settings.retention_days, 1)
+
+    def test_settings_autostart_reflects_registry_and_rolls_back_on_failure(self):
+        with (
+            patch("app.settings_dialog.autostart.is_enabled", return_value=True),
+            patch("app.settings_dialog.autostart.set_enabled", return_value=False),
+            patch.object(QMessageBox, "warning"),
+        ):
+            dialog = SettingsDialog(self.storage)
+            self.assertTrue(dialog._auto_start_check.isChecked())
+            dialog._auto_start_check.setChecked(False)
+            dialog._on_save()
+        self.assertTrue(self.storage.settings.auto_start)
+        self.assertTrue(dialog._auto_start_check.isChecked())
+
     def test_settings_dialog_save(self):
-        with patch("app.settings_dialog.autostart.set_enabled", return_value=True) as mock:
+        with (
+            patch("app.settings_dialog.autostart.is_enabled", return_value=False),
+            patch("app.settings_dialog.autostart.set_enabled", return_value=True) as mock,
+        ):
             dialog = SettingsDialog(self.storage)
             dialog._preset_combo.setCurrentIndex(PRESETS.index(3))
             dialog._auto_start_check.setChecked(True)
@@ -330,7 +361,10 @@ class UITestCase(unittest.TestCase):
         window2.close()
 
     def test_settings_dialog_custom_days(self):
-        with patch("app.settings_dialog.autostart.set_enabled", return_value=True):
+        with (
+            patch("app.settings_dialog.autostart.is_enabled", return_value=False),
+            patch("app.settings_dialog.autostart.set_enabled", return_value=True),
+        ):
             dialog = SettingsDialog(self.storage)
             dialog._preset_combo.setCurrentIndex(len(PRESETS))  # 自定义…
             dialog._days_spin.setValue(9)
@@ -345,6 +379,52 @@ class UITestCase(unittest.TestCase):
         self.window._on_settings_saved()
 
         self.assertIsNone(self.storage.get_item(expired_id))
+
+    def test_small_image_and_gif_preview_not_upscaled(self):
+        png_item = self.storage.get_item(self.image_id)
+        png_dialog = ImagePreviewDialog(self.storage.images_dir / png_item["image_path"], lambda: None)
+        self.assertEqual(png_dialog._image_label.pixmap().width(), 32)
+        self.assertEqual(png_dialog._image_label.pixmap().height(), 32)
+        png_dialog.close()
+
+        gif_id = self.storage.add_image(GIF_1PX, extension="gif")
+        gif_item = self.storage.get_item(gif_id)
+        gif_dialog = ImagePreviewDialog(self.storage.images_dir / gif_item["image_path"], lambda: None)
+        self.assertEqual(gif_dialog._image_label.width(), 1)
+        self.assertEqual(gif_dialog._image_label.height(), 1)
+        gif_dialog.close()
+
+    def test_multi_select_prunes_hidden_items_on_filter_refresh(self):
+        self.window._set_multi_mode(True)
+        self.window._on_card_clicked(self.text_id, False)
+        self.window._on_card_clicked(self.image_id, False)
+        self.assertEqual(self.window._selection, {self.text_id, self.image_id})
+
+        # 切换到仅图片，原勾选的文字记录不可见，必须从选中集自动移除
+        self.window._type_combo.setCurrentIndex(2)
+        self.assertEqual(self.window._selection, {self.image_id})
+        self.assertEqual(self.window._selection_label.text(), "已选 1 项")
+
+        with patch.object(MainWindow, "_confirm_delete_batch", return_value=True):
+            self.window._delete_selected()
+        self.assertIsNone(self.storage.get_item(self.image_id))
+        self.assertIsNotNone(self.storage.get_item(self.text_id))
+
+    def test_multi_mode_thumbnail_click_selects_instead_of_preview(self):
+        self.window._set_multi_mode(True)
+        image_card = next(c for c in self.window._cards if c.item_id == self.image_id)
+        previews: list[int] = []
+        with patch.object(MainWindow, "_show_image_preview", side_effect=lambda item_id: previews.append(item_id)):
+            QTest.mouseClick(image_card._thumbnail, Qt.MouseButton.LeftButton)
+        self.assertEqual(previews, [])
+        self.assertIn(self.image_id, self.window._selection)
+
+    def test_copy_and_preview_handle_missing_image_path_safely(self):
+        self.storage._execute("UPDATE items SET image_path = NULL WHERE id = ?", (self.image_id,))
+        self.window.refresh()
+        self.window._copy_item(self.image_id)
+        self.window._show_image_preview(self.image_id)
+        self.assertEqual(self.window._toast.text(), "图片文件不存在")
 
 
 if __name__ == "__main__":

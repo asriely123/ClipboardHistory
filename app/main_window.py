@@ -1,5 +1,9 @@
 """主窗口：淡粉卡片界面、搜索筛选、记录模式与批量操作。"""
-from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
+from contextlib import nullcontext
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,15 +29,19 @@ from app.settings_dialog import SettingsDialog
 from app.storage import Storage
 from app.theme import COLORS, apply_card_shadow
 
+if TYPE_CHECKING:
+    from app.clipboard_watcher import ClipboardWatcher
+
 
 class MainWindow(QMainWindow):
     """历史剪贴板主窗口。"""
 
     record_mode_changed = Signal(str)
 
-    def __init__(self, storage: Storage):
+    def __init__(self, storage: Storage, watcher: "ClipboardWatcher | None" = None):
         super().__init__()
         self._storage = storage
+        self._watcher = watcher
         self._allow_quit = False
         self._cards: list[QWidget] = []
         self._multi_mode = False
@@ -230,6 +238,12 @@ class MainWindow(QMainWindow):
                 self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
                 self._cards.append(card)
 
+        visible_ids = {card.item_id for card in self._cards if isinstance(card, CardWidget)}
+        self._selection.intersection_update(visible_ids)
+        self._anchor_idx = None
+        if self._multi_mode:
+            self._apply_selection_ui()
+
         self.statusBar().showMessage(f"共 {len(items)} 条记录 · 保留 {self._storage.settings.retention_days} 天")
         QTimer.singleShot(0, lambda: self._restore_scroll(scrollbar, old_value))
 
@@ -248,29 +262,53 @@ class MainWindow(QMainWindow):
         self._toast.raise_()
         self._toast_timer.start(1600)
 
+    def _suppress_clipboard(
+        self,
+        *,
+        text: str | None = None,
+        image_path: Path | None = None,
+        image_size: tuple[int, int] | None = None,
+    ):
+        if self._watcher is None:
+            return nullcontext()
+        return self._watcher.suppress_self_copy(
+            text=text,
+            image_path=image_path,
+            image_size=image_size,
+        )
+
     def _copy_item(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)
         if not item:
             return
         clipboard = QApplication.clipboard()
         if item["type"] == "text":
-            clipboard.setText(item["content"] or "")
+            text = item["content"] or ""
+            with self._suppress_clipboard(text=text):
+                clipboard.setText(text)
             self.show_toast("已复制")
         else:
-            image_path = self._storage.images_dir / item["image_path"]
+            raw_path = item.get("image_path")
+            if not raw_path:
+                self.show_toast("图片文件不存在")
+                return
+            image_path = self._storage.images_dir / raw_path
             if not image_path.is_file():
                 self.show_toast("图片文件不存在")
                 return
             if image_path.suffix.lower() == ".gif":
                 mime = QMimeData()
+                mime.setUrls([QUrl.fromLocalFile(str(image_path.resolve()))])
                 mime.setData("image/gif", image_path.read_bytes())
-                clipboard.setMimeData(mime)
+                with self._suppress_clipboard(image_path=image_path):
+                    clipboard.setMimeData(mime)
             else:
                 pixmap = QPixmap(str(image_path))
                 if pixmap.isNull():
                     self.show_toast("图片文件不存在")
                     return
-                clipboard.setPixmap(pixmap)
+                with self._suppress_clipboard(image_size=(pixmap.width(), pixmap.height())):
+                    clipboard.setPixmap(pixmap)
             self.show_toast("已复制")
 
     def _toggle_pin(self, item_id: int) -> None:
@@ -409,7 +447,11 @@ class MainWindow(QMainWindow):
         item = self._storage.get_item(item_id)
         if not item:
             return
-        image_path = self._storage.images_dir / item["image_path"]
+        raw_path = item.get("image_path")
+        if not raw_path:
+            self.show_toast("图片文件不存在")
+            return
+        image_path = self._storage.images_dir / raw_path
         if not image_path.is_file():
             self.show_toast("图片文件不存在")
             return

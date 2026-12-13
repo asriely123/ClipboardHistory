@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from app import autostart
 from app.icons import apply_button_icon
-from app.storage import Settings, Storage
+from app.storage import MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, Settings, Storage
 from app.theme import ThemedCheckBox, apply_card_shadow
 
 PRESETS = (1, 3, 5, 7, 30)
@@ -61,7 +61,7 @@ class SettingsDialog(QDialog):
         form.addRow("保留天数：", self._preset_combo)
 
         self._days_spin = QSpinBox()
-        self._days_spin.setRange(0, 3650)
+        self._days_spin.setRange(0, MAX_RETENTION_DAYS)
         self._days_spin.setSpecialValueText(" ")  # 非自定义时显示为空（Qt 要求非空才生效）
         self._days_spin.setSuffix(" 天")
         self._days_spin.setEnabled(False)
@@ -120,41 +120,50 @@ class SettingsDialog(QDialog):
         days = self._storage.settings.retention_days
         if days in PRESETS:
             self._preset_combo.setCurrentIndex(PRESETS.index(days))
+            self._days_spin.setRange(0, MAX_RETENTION_DAYS)
             self._days_spin.setValue(0)
             self._days_spin.setEnabled(False)
         else:
             self._preset_combo.setCurrentIndex(len(PRESETS))
-            self._days_spin.setValue(days)
+            self._days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+            self._days_spin.setValue(max(days, MIN_RETENTION_DAYS))
             self._days_spin.setEnabled(True)
-        self._auto_start_check.setChecked(self._storage.settings.auto_start)
+        self._auto_start_check.setChecked(autostart.is_enabled())
         index = self._record_combo.findData(self._storage.settings.record_mode)
         if index >= 0:
             self._record_combo.setCurrentIndex(index)
 
     def _on_preset_changed(self) -> None:
         if self._preset_combo.currentData() == "custom":
-            if self._days_spin.value() == 0:
-                current = self._storage.settings.retention_days
-                self._days_spin.setValue(max(current, 1))
+            current = self._days_spin.value()
+            if current < MIN_RETENTION_DAYS:
+                current = max(self._storage.settings.retention_days, MIN_RETENTION_DAYS)
+            self._days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+            self._days_spin.setValue(current)
             self._days_spin.setEnabled(True)
         else:
+            self._days_spin.setRange(0, MAX_RETENTION_DAYS)
             self._days_spin.setValue(0)
             self._days_spin.setEnabled(False)
 
     def _selected_days(self) -> int:
         data = self._preset_combo.currentData()
         if data == "custom":
-            return self._days_spin.value()
+            return max(MIN_RETENTION_DAYS, self._days_spin.value())
         return int(data)
 
     def _on_save(self) -> None:
+        desired_auto_start = self._auto_start_check.isChecked()
+        actual_auto_start = desired_auto_start
+        if not autostart.set_enabled(desired_auto_start):
+            actual_auto_start = autostart.is_enabled()
+            self._auto_start_check.setChecked(actual_auto_start)
+            QMessageBox.warning(self, "提示", "开机自启设置失败，请稍后重试。")
         settings = Settings(
             retention_days=self._selected_days(),
-            auto_start=self._auto_start_check.isChecked(),
+            auto_start=actual_auto_start,
             record_mode=self._record_combo.currentData() or "all",
         )
         self._storage.save_settings(settings)
-        if not autostart.set_enabled(settings.auto_start):
-            QMessageBox.warning(self, "提示", "开机自启设置失败，请稍后重试。")
         self.settings_saved.emit()
         self.accept()

@@ -3,18 +3,22 @@ import os
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QBuffer, QIODevice, QMimeData, QUrl
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from app import clipboard_watcher as watcher_mod
 from app.cleanup import CLEANUP_INTERVAL_MS, start_cleanup_scheduler
 from app.clipboard_watcher import ClipboardWatcher
+from app.hotkey import HotkeyManager
 from app.main_window import MainWindow
+from app.single_instance import SingleInstanceGuard
 from app.storage import SECONDS_PER_DAY, Settings, Storage
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
@@ -40,18 +44,18 @@ class BackgroundTestCase(unittest.TestCase):
 
     def _copy_text(self, text: str) -> None:
         self.app.clipboard().setText(text)
-        QTest.qWait(200)
+        QApplication.processEvents()
         # 无桌面环境下信号可能不触发，直接调用处理函数兜底；去重保证不重复记录
         self.watcher._on_clipboard_changed()
-        QTest.qWait(100)
+        QApplication.processEvents()
 
     def _copy_image(self) -> None:
         image = QImage(20, 20, QImage.Format.Format_RGB32)
         image.fill(QColor("red"))
         self.app.clipboard().setImage(image)
-        QTest.qWait(200)
+        QApplication.processEvents()
         self.watcher._on_clipboard_changed()
-        QTest.qWait(100)
+        QApplication.processEvents()
 
     def _make_png(self) -> bytes:
         image = QImage(20, 20, QImage.Format.Format_RGB32)
@@ -61,13 +65,21 @@ class BackgroundTestCase(unittest.TestCase):
         image.save(buffer, "PNG")
         return bytes(buffer.data())
 
+    def _make_jpg(self) -> bytes:
+        image = QImage(24, 18, QImage.Format.Format_RGB32)
+        image.fill(QColor("green"))
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPG")
+        return bytes(buffer.data())
+
     def _copy_urls(self, paths) -> None:
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
         self.app.clipboard().setMimeData(mime)
-        QTest.qWait(200)
+        QApplication.processEvents()
         self.watcher._on_clipboard_changed()
-        QTest.qWait(100)
+        QApplication.processEvents()
 
     def test_text_copy_recorded(self):
         self._copy_text("后台测试文字")
@@ -180,6 +192,82 @@ class BackgroundTestCase(unittest.TestCase):
         self.assertEqual(window._cards[0].item_id, new_id)
         window._allow_quit = True
         window.close()
+
+    def test_self_copy_text_is_suppressed_and_external_copy_still_records(self):
+        first_id = self.storage.add_text("旧文字", now=100.0)
+        self.storage.add_text("新文字", now=200.0)
+        window = MainWindow(self.storage, watcher=self.watcher)
+        added_events: list[bool] = []
+        self.watcher.record_added.connect(lambda: added_events.append(True))
+
+        window._copy_item(first_id)
+        # 模拟 Windows 异步到达的剪贴板变更通知
+        self.watcher._on_clipboard_changed()
+        self.assertEqual(added_events, [])
+        self.assertEqual(self.storage.get_item(first_id)["updated_at"], 100.0)
+
+        # 紧接着复制外部新文字仍应立即记录
+        self._copy_text("外部新文字")
+        self.assertEqual(self.storage.count_items(), 3)
+        window._allow_quit = True
+        window.close()
+
+    def test_self_copy_non_png_image_does_not_create_duplicate(self):
+        jpg_id = self.storage.add_image(self._make_jpg(), now=100.0, extension="jpg")
+        window = MainWindow(self.storage, watcher=self.watcher)
+
+        window._copy_item(jpg_id)
+        self.watcher._on_clipboard_changed()
+
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual(self.storage.get_item(jpg_id)["updated_at"], 100.0)
+        window._allow_quit = True
+        window.close()
+
+    def test_self_copy_gif_sets_file_url_and_is_suppressed(self):
+        gif_id = self.storage.add_image(GIF_1PX, now=100.0, extension="gif")
+        window = MainWindow(self.storage, watcher=self.watcher)
+
+        window._copy_item(gif_id)
+        mime = self.app.clipboard().mimeData()
+        self.assertTrue(mime.hasFormat("image/gif"))
+        self.assertTrue(mime.hasUrls())
+        expected_path = (self.storage.images_dir / self.storage.get_item(gif_id)["image_path"]).resolve()
+        self.assertEqual(Path(mime.urls()[0].toLocalFile()).resolve(), expected_path)
+
+        self.watcher._on_clipboard_changed()
+        self.assertEqual(self.storage.count_items(), 1)
+        self.assertEqual(self.storage.get_item(gif_id)["updated_at"], 100.0)
+        window._allow_quit = True
+        window.close()
+
+    def test_file_copy_skips_oversized_image(self):
+        png_path = Path(self._tmp.name) / "huge.png"
+        png_path.write_bytes(self._make_png())
+        with patch.object(watcher_mod, "MAX_IMAGE_FILE_BYTES", 8):
+            self._copy_urls([png_path])
+        self.assertEqual(self.storage.count_items(), 0)
+
+    def test_single_instance_guard_blocks_second_and_notifies_first(self):
+        server_name = f"ClipboardHistory.Test.{uuid.uuid4().hex}"
+        guard1 = SingleInstanceGuard(server_name=server_name)
+        guard2 = SingleInstanceGuard(server_name=server_name)
+        activated: list[bool] = []
+        guard1.activate_requested.connect(lambda: activated.append(True))
+        try:
+            self.assertTrue(guard1.acquire())
+            self.assertFalse(guard2.acquire())
+            QApplication.processEvents()
+            self.assertEqual(activated, [True])
+        finally:
+            guard2.close()
+            guard1.close()
+
+    def test_hotkey_start_failure_and_stop_are_safe(self):
+        manager = HotkeyManager()
+        with patch("keyboard.add_hotkey", side_effect=RuntimeError("hotkey busy")):
+            self.assertFalse(manager.start())
+        manager.stop()  # 未启动时调用 stop 应幂等安全
 
 
 if __name__ == "__main__":
