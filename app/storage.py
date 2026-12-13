@@ -17,6 +17,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from app.constants import (
+    DEFAULT_RETENTION_DAYS,
+    IMAGE_EXTENSIONS,
+    MAX_IMAGE_FILE_BYTES,
+    MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS,
+    RECORD_MODES,
+    SECONDS_PER_DAY,
+    VALID_TYPES,
+)
+
 logger = logging.getLogger(__name__)
 
 APP_DIR_NAME = "ClipboardHistory"
@@ -25,14 +36,6 @@ IMAGES_DIRNAME = "images"
 SETTINGS_FILENAME = "settings.json"
 LOG_FILENAME = "runtime.log"
 
-DEFAULT_RETENTION_DAYS = 5
-MIN_RETENTION_DAYS = 1
-MAX_RETENTION_DAYS = 3650
-VALID_TYPES = ("text", "image")
-SECONDS_PER_DAY = 86400.0
-IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff"}
-RECORD_MODES = ("all", "text", "image", "paused")
-MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024  # 20 MB
 DELETE_BATCH_SIZE = 500
 LOG_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
 LOG_BACKUP_COUNT = 3
@@ -78,15 +81,6 @@ class Settings:
         self.auto_start = bool(self.auto_start)
         mode = str(self.record_mode or "").strip().lower()
         self.record_mode = mode if mode in RECORD_MODES else "all"
-
-    @property
-    def paused(self) -> bool:
-        """兼容旧代码：完全暂停时返回 True。"""
-        return self.record_mode == "paused"
-
-    @paused.setter
-    def paused(self, value: bool) -> None:
-        self.record_mode = "paused" if value else "all"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -253,14 +247,12 @@ class Storage:
 
     # ---------- 查询 ----------
 
-    def get_items(
-        self,
+    @staticmethod
+    def _build_filter_clause(
         search: str = "",
         item_type: str = "all",
         permanent_filter: str = "all",
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        """按置顶优先、时间倒序返回记录，支持关键词搜索、类型与永久保存筛选。"""
+    ) -> tuple[str, list[Any]]:
         where: list[str] = []
         params: list[Any] = []
         keyword = (search or "").strip()
@@ -275,15 +267,42 @@ class Storage:
             where.append("permanent = 1")
         elif permanent_filter == "temp":
             where.append("permanent = 0")
-        sql = "SELECT * FROM items"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY pinned DESC, updated_at DESC"
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        return where_sql, params
+
+    def get_items(
+        self,
+        search: str = "",
+        item_type: str = "all",
+        permanent_filter: str = "all",
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """按置顶优先、时间倒序返回记录，支持关键词搜索、类型、永久保存筛选与分页。"""
+        where_sql, params = self._build_filter_clause(search, item_type, permanent_filter)
+        sql = f"SELECT * FROM items{where_sql} ORDER BY pinned DESC, updated_at DESC"
         if limit and limit > 0:
             sql += " LIMIT ?"
             params.append(int(limit))
+            if offset and offset > 0:
+                sql += " OFFSET ?"
+                params.append(int(offset))
+        elif offset and offset > 0:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(int(offset))
         rows = self._fetch(sql, params)
         return [dict(row) for row in rows]
+
+    def count_filtered_items(
+        self,
+        search: str = "",
+        item_type: str = "all",
+        permanent_filter: str = "all",
+    ) -> int:
+        """返回符合当前搜索与筛选条件的总记录数。"""
+        where_sql, params = self._build_filter_clause(search, item_type, permanent_filter)
+        rows = self._fetch(f"SELECT COUNT(*) AS n FROM items{where_sql}", params)
+        return int(rows[0]["n"])
 
     def get_item(self, item_id: int) -> Optional[dict[str, Any]]:
         rows = self._fetch("SELECT * FROM items WHERE id = ?", (item_id,))

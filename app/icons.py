@@ -19,6 +19,16 @@ ACTION_PINK = "#C8467A"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 ACTION_ICON_SIZES = (16, 20, 24)
 
+_ACTION_ICON_CACHE: dict[tuple[str, str], QIcon] = {}
+_APP_ICON_CACHE: QIcon | None = None
+
+
+def clear_icon_cache() -> None:
+    """清空图标内存缓存（主要用于测试验证）。"""
+    global _APP_ICON_CACHE
+    _ACTION_ICON_CACHE.clear()
+    _APP_ICON_CACHE = None
+
 
 def _sparkle_path(cx: float, cy: float, radius: float) -> QPainterPath:
     path = QPainterPath(QPointF(cx, cy - radius))
@@ -193,11 +203,15 @@ def _draw_action_pixmap(name: str, size: int, color: str) -> QPixmap:
 
 
 def make_action_icon(name: str, color: str = ACTION_PINK) -> QIcon:
-    """返回适用于按钮和菜单的多尺寸线性图标。"""
-    icon = QIcon()
-    for size in ACTION_ICON_SIZES:
-        icon.addPixmap(_draw_action_pixmap(name, size, color))
-    return icon
+    """返回适用于按钮和菜单的多尺寸线性图标（按名称与颜色缓存）。"""
+    key = (name, color)
+    cached = _ACTION_ICON_CACHE.get(key)
+    if cached is None:
+        cached = QIcon()
+        for size in ACTION_ICON_SIZES:
+            cached.addPixmap(_draw_action_pixmap(name, size, color))
+        _ACTION_ICON_CACHE[key] = cached
+    return QIcon(cached)
 
 
 def apply_button_icon(button, name: str, color: str = ACTION_PINK, size: int = 16) -> None:
@@ -207,11 +221,14 @@ def apply_button_icon(button, name: str, color: str = ACTION_PINK, size: int = 1
 
 
 def make_app_icon() -> QIcon:
-    """返回包含多个尺寸的 QIcon，保证任务栏、窗口、托盘都清晰。"""
-    icon = QIcon()
-    for size in ICON_SIZES:
-        icon.addPixmap(_draw_pixmap(size))
-    return icon
+    """返回包含多个尺寸的 QIcon，保证任务栏、窗口、托盘都清晰（带缓存）。"""
+    global _APP_ICON_CACHE
+    if _APP_ICON_CACHE is None:
+        icon = QIcon()
+        for size in ICON_SIZES:
+            icon.addPixmap(_draw_pixmap(size))
+        _APP_ICON_CACHE = icon
+    return QIcon(_APP_ICON_CACHE)
 
 
 def save_app_ico(path: str | Path) -> bool:

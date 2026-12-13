@@ -1,12 +1,8 @@
-"""主窗口：淡粉卡片界面、搜索筛选、记录模式与批量操作。"""
-from contextlib import nullcontext
-from pathlib import Path
+"""主窗口：淡粉卡片界面、搜索防抖、分页加载、记录模式与批量操作。"""
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -23,11 +19,13 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from app.card_widget import CardWidget
+from app.clipboard_watcher import copy_item_to_clipboard
+from app.constants import RECORD_MODE_OPTIONS
 from app.icons import apply_button_icon, make_action_icon
 from app.image_preview_dialog import ImagePreviewDialog
 from app.settings_dialog import SettingsDialog
 from app.storage import Storage
-from app.theme import COLORS, apply_card_shadow
+from app.theme import COLORS, ToastBanner, apply_card_shadow
 
 if TYPE_CHECKING:
     from app.clipboard_watcher import ClipboardWatcher
@@ -35,6 +33,9 @@ if TYPE_CHECKING:
 
 class MainWindow(QMainWindow):
     """历史剪贴板主窗口。"""
+
+    PAGE_SIZE = 100
+    SEARCH_DEBOUNCE_MS = 180
 
     record_mode_changed = Signal(str)
 
@@ -47,11 +48,20 @@ class MainWindow(QMainWindow):
         self._multi_mode = False
         self._selection: set[int] = set()
         self._anchor_idx: int | None = None
+        self._display_limit = self.PAGE_SIZE
+        self._total_count = 0
+        self._load_more_btn: QPushButton | None = None
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(self.SEARCH_DEBOUNCE_MS)
+        self._search_timer.timeout.connect(lambda: self.refresh(reset_limit=True))
+
         self.setWindowTitle("历史剪贴板")
         self.resize(980, 700)
         self.setMinimumSize(820, 560)
         self._build_ui()
-        self._build_toast()
+        self._toast = ToastBanner(self._root)
         self.refresh()
 
     def _build_ui(self) -> None:
@@ -75,7 +85,7 @@ class MainWindow(QMainWindow):
             make_action_icon("search", COLORS["accent"]),
             QLineEdit.ActionPosition.LeadingPosition,
         )
-        self._search_edit.textChanged.connect(self.refresh)
+        self._search_edit.textChanged.connect(self._on_search_text_changed)
         top.addWidget(self._search_edit, 1)
 
         self._type_combo = QComboBox()
@@ -85,7 +95,7 @@ class MainWindow(QMainWindow):
         self._type_combo.setFixedHeight(42)
         self._type_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._type_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
-        self._type_combo.currentIndexChanged.connect(self.refresh)
+        self._type_combo.currentIndexChanged.connect(lambda: self.refresh(reset_limit=True))
         top.addWidget(self._type_combo)
 
         self._permanent_combo = QComboBox()
@@ -95,14 +105,12 @@ class MainWindow(QMainWindow):
         self._permanent_combo.setFixedHeight(42)
         self._permanent_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._permanent_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
-        self._permanent_combo.currentIndexChanged.connect(self.refresh)
+        self._permanent_combo.currentIndexChanged.connect(lambda: self.refresh(reset_limit=True))
         top.addWidget(self._permanent_combo)
 
         self._record_combo = QComboBox()
-        self._record_combo.addItem("正常记录", "all")
-        self._record_combo.addItem("仅记录文字", "text")
-        self._record_combo.addItem("仅记录图片", "image")
-        self._record_combo.addItem("暂停记录", "paused")
+        for mode, label, _ in RECORD_MODE_OPTIONS:
+            self._record_combo.addItem(label, mode)
         self._record_combo.setFixedHeight(42)
         self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._record_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
@@ -137,12 +145,12 @@ class MainWindow(QMainWindow):
         self._delete_selected_btn.setEnabled(False)
         self._delete_selected_btn.setCursor(Qt.CursorShape.ForbiddenCursor)
         apply_button_icon(self._delete_selected_btn, "trash", COLORS["danger"])
-        self._delete_selected_btn.clicked.connect(self._delete_selected)
+        self._delete_selected_btn.clicked.connect(self.delete_selected)
         self._exit_multi_btn = QPushButton("退出多选")
         self._exit_multi_btn.setObjectName("secondary")
         self._exit_multi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         apply_button_icon(self._exit_multi_btn, "multi", COLORS["accent"])
-        self._exit_multi_btn.clicked.connect(lambda: self._set_multi_mode(False))
+        self._exit_multi_btn.clicked.connect(lambda: self.set_multi_mode(False))
         selection_layout.addWidget(self._selection_label)
         selection_layout.addStretch(1)
         selection_layout.addWidget(self._delete_selected_btn)
@@ -164,33 +172,87 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.statusBar().showMessage("")
 
-    def _build_toast(self) -> None:
-        self._toast = QLabel("")
-        self._toast.setObjectName("toast")
-        self._toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._toast.setParent(self._root)
-        self._toast.hide()
-        self._toast_timer = QTimer(self)
-        self._toast_timer.setSingleShot(True)
-        self._toast_timer.timeout.connect(self._toast.hide)
+    # ---------- 列表与分页 ----------
 
-    def refresh(self) -> None:
-        search = self._search_edit.text().strip()
-        item_type = self._type_combo.currentData() or "all"
-        permanent_filter = self._permanent_combo.currentData() or "all"
+    def _current_filters(self) -> tuple[str, str, str]:
+        return (
+            self._search_edit.text().strip(),
+            self._type_combo.currentData() or "all",
+            self._permanent_combo.currentData() or "all",
+        )
+
+    def _on_search_text_changed(self) -> None:
+        self._search_timer.start()
+
+    def _create_card(self, item: dict) -> CardWidget:
+        card = CardWidget(item, self._storage.images_dir)
+        card.copy_requested.connect(self.copy_item)
+        card.pin_requested.connect(self.toggle_pin)
+        card.permanent_requested.connect(self.toggle_permanent)
+        card.delete_requested.connect(self.request_delete)
+        card.note_requested.connect(self.edit_note)
+        card.image_preview_requested.connect(self._show_image_preview)
+        card.card_clicked.connect(self._on_card_clicked)
+        card.selection_changed.connect(self._on_selection_changed)
+        card.set_selection_mode(self._multi_mode)
+        card.set_selected(card.item_id in self._selection)
+        return card
+
+    def _remove_load_more_button(self) -> None:
+        if self._load_more_btn is not None:
+            self._cards_layout.removeWidget(self._load_more_btn)
+            self._load_more_btn.deleteLater()
+            self._load_more_btn = None
+
+    def _sync_load_more_button(self) -> None:
+        self._remove_load_more_button()
+        loaded = len(self.card_widgets())
+        if loaded < self._total_count:
+            remaining = self._total_count - loaded
+            btn = QPushButton(f"加载更多（还有 {remaining} 条）")
+            btn.setObjectName("secondary")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(38)
+            btn.clicked.connect(self.load_more_items)
+            self._cards_layout.insertWidget(self._cards_layout.count() - 1, btn)
+            self._load_more_btn = btn
+
+    def _update_status_bar(self) -> None:
+        loaded = len(self.card_widgets())
+        days = self._storage.settings.retention_days
+        if loaded < self._total_count:
+            self.statusBar().showMessage(
+                f"已显示 {loaded} / 共 {self._total_count} 条记录 · 保留 {days} 天"
+            )
+        else:
+            self.statusBar().showMessage(f"共 {self._total_count} 条记录 · 保留 {days} 天")
+
+    def refresh(self, *, reset_limit: bool = False) -> None:
+        self._search_timer.stop()
+        if reset_limit:
+            self._display_limit = self.PAGE_SIZE
+
+        search, item_type, permanent_filter = self._current_filters()
+        self._total_count = self._storage.count_filtered_items(
+            search=search,
+            item_type=item_type,
+            permanent_filter=permanent_filter,
+        )
         items = self._storage.get_items(
             search=search,
             item_type=item_type,
             permanent_filter=permanent_filter,
+            limit=self._display_limit,
+            offset=0,
         )
 
         scrollbar = self._scroll.verticalScrollBar()
         old_value = scrollbar.value() if self._cards else 0
 
+        self._load_more_btn = None
         while self._cards_layout.count() > 1:
-            item = self._cards_layout.takeAt(0)
-            widget = item.widget()
+            layout_item = self._cards_layout.takeAt(0)
+            widget = layout_item.widget()
             if widget is not None:
                 widget.deleteLater()
         self._cards = []
@@ -224,101 +286,107 @@ class MainWindow(QMainWindow):
             self._cards.append(empty)
         else:
             for item in items:
-                card = CardWidget(item, self._storage.images_dir)
-                card.copy_requested.connect(self._copy_item)
-                card.pin_requested.connect(self._toggle_pin)
-                card.permanent_requested.connect(self._toggle_permanent)
-                card.delete_requested.connect(self._request_delete)
-                card.note_requested.connect(self._edit_note)
-                card.image_preview_requested.connect(self._show_image_preview)
-                card.card_clicked.connect(self._on_card_clicked)
-                card.selection_changed.connect(self._on_selection_changed)
-                card.set_selection_mode(self._multi_mode)
-                card.set_selected(card.item_id in self._selection)
+                card = self._create_card(item)
                 self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
                 self._cards.append(card)
+            self._sync_load_more_button()
 
-        visible_ids = {card.item_id for card in self._cards if isinstance(card, CardWidget)}
+        visible_ids = {card.item_id for card in self.card_widgets()}
         self._selection.intersection_update(visible_ids)
         self._anchor_idx = None
         if self._multi_mode:
             self._apply_selection_ui()
 
-        self.statusBar().showMessage(f"共 {len(items)} 条记录 · 保留 {self._storage.settings.retention_days} 天")
+        self._update_status_bar()
         QTimer.singleShot(0, lambda: self._restore_scroll(scrollbar, old_value))
+
+    def load_more_items(self) -> int:
+        """增量加载下一页记录并追加到列表底部，返回本次新增条数。"""
+        loaded = len(self.card_widgets())
+        search, item_type, permanent_filter = self._current_filters()
+        self._total_count = self._storage.count_filtered_items(
+            search=search,
+            item_type=item_type,
+            permanent_filter=permanent_filter,
+        )
+        if loaded >= self._total_count:
+            self._sync_load_more_button()
+            self._update_status_bar()
+            return 0
+
+        self._remove_load_more_button()
+        more = self._storage.get_items(
+            search=search,
+            item_type=item_type,
+            permanent_filter=permanent_filter,
+            limit=self.PAGE_SIZE,
+            offset=loaded,
+        )
+        for item in more:
+            card = self._create_card(item)
+            self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
+            self._cards.append(card)
+
+        self._display_limit = max(self._display_limit, loaded + len(more))
+        self._sync_load_more_button()
+        self._update_status_bar()
+        return len(more)
 
     def _restore_scroll(self, scrollbar, old_value: int) -> None:
         if not isValid(scrollbar):
             return
         scrollbar.setValue(min(old_value, scrollbar.maximum()))
 
+    # ---------- 公开查询与筛选接口 ----------
+
+    def card_widgets(self) -> list[CardWidget]:
+        return [card for card in self._cards if isinstance(card, CardWidget)]
+
+    def card_ids(self) -> list[int]:
+        return [card.item_id for card in self.card_widgets()]
+
+    def has_more_items(self) -> bool:
+        return self._load_more_btn is not None
+
+    def selected_ids(self) -> set[int]:
+        return set(self._selection)
+
+    def set_search_text(self, text: str, *, immediate: bool = True) -> None:
+        self._search_edit.setText(text)
+        if immediate:
+            self.refresh(reset_limit=True)
+
+    def set_type_filter(self, item_type: str) -> None:
+        index = self._type_combo.findData(item_type)
+        if index >= 0:
+            self._type_combo.setCurrentIndex(index)
+
+    def set_permanent_filter(self, permanent_filter: str) -> None:
+        index = self._permanent_combo.findData(permanent_filter)
+        if index >= 0:
+            self._permanent_combo.setCurrentIndex(index)
+
     def show_toast(self, text: str) -> None:
-        self._toast.setText(text)
-        self._toast.adjustSize()
-        x = (self._root.width() - self._toast.width()) // 2
-        y = self._root.height() - self._toast.height() - 34
-        self._toast.move(max(x, 8), max(y, 8))
-        self._toast.show()
-        self._toast.raise_()
-        self._toast_timer.start(1600)
+        self._toast.show_message(text)
 
-    def _suppress_clipboard(
-        self,
-        *,
-        text: str | None = None,
-        image_path: Path | None = None,
-        image_size: tuple[int, int] | None = None,
-    ):
-        if self._watcher is None:
-            return nullcontext()
-        return self._watcher.suppress_self_copy(
-            text=text,
-            image_path=image_path,
-            image_size=image_size,
-        )
+    # ---------- 卡片动作 ----------
 
-    def _copy_item(self, item_id: int) -> None:
+    def copy_item(self, item_id: int) -> bool:
         item = self._storage.get_item(item_id)
         if not item:
-            return
-        clipboard = QApplication.clipboard()
-        if item["type"] == "text":
-            text = item["content"] or ""
-            with self._suppress_clipboard(text=text):
-                clipboard.setText(text)
-            self.show_toast("已复制")
-        else:
-            raw_path = item.get("image_path")
-            if not raw_path:
-                self.show_toast("图片文件不存在")
-                return
-            image_path = self._storage.images_dir / raw_path
-            if not image_path.is_file():
-                self.show_toast("图片文件不存在")
-                return
-            if image_path.suffix.lower() == ".gif":
-                mime = QMimeData()
-                mime.setUrls([QUrl.fromLocalFile(str(image_path.resolve()))])
-                mime.setData("image/gif", image_path.read_bytes())
-                with self._suppress_clipboard(image_path=image_path):
-                    clipboard.setMimeData(mime)
-            else:
-                pixmap = QPixmap(str(image_path))
-                if pixmap.isNull():
-                    self.show_toast("图片文件不存在")
-                    return
-                with self._suppress_clipboard(image_size=(pixmap.width(), pixmap.height())):
-                    clipboard.setPixmap(pixmap)
-            self.show_toast("已复制")
+            return False
+        ok, message = copy_item_to_clipboard(item, self._storage.images_dir, self._watcher)
+        self.show_toast(message)
+        return ok
 
-    def _toggle_pin(self, item_id: int) -> None:
+    def toggle_pin(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)
         if not item:
             return
         self._storage.set_pinned(item_id, not item["pinned"])
         self.refresh()
 
-    def _toggle_permanent(self, item_id: int) -> None:
+    def toggle_permanent(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)
         if not item:
             return
@@ -326,7 +394,7 @@ class MainWindow(QMainWindow):
         self.show_toast("已永久保存" if not item["permanent"] else "已取消永久保存")
         self.refresh()
 
-    def _request_delete(self, item_id: int) -> None:
+    def request_delete(self, item_id: int) -> None:
         if not self._confirm_delete():
             return
         self._storage.delete_item(item_id)
@@ -355,14 +423,14 @@ class MainWindow(QMainWindow):
     # ---------- 多选与批量删除 ----------
 
     def _on_multi_toggled(self, checked: bool) -> None:
-        self._set_multi_mode(bool(checked))
+        self.set_multi_mode(bool(checked))
 
-    def _set_multi_mode(self, enabled: bool) -> None:
+    def set_multi_mode(self, enabled: bool) -> None:
         self._multi_mode = bool(enabled)
         self._multi_btn.blockSignals(True)
         self._multi_btn.setChecked(self._multi_mode)
         self._multi_btn.blockSignals(False)
-        # 退出入口已固定在多选操作栏；工具栏文字保持不变，避免控件变宽挤出“设置”。
+        # 退出入口已固定在多选操作栏；工具栏文字保持不变，避免控件变宽挤出「设置」。
         self._multi_btn.setText("多选")
         self._selection_bar.setVisible(self._multi_mode)
         self._selection.clear()
@@ -372,7 +440,7 @@ class MainWindow(QMainWindow):
     def _on_card_clicked(self, item_id: int, shift_held: bool) -> None:
         if not self._multi_mode:
             return
-        order = [card.item_id for card in self._cards if isinstance(card, CardWidget)]
+        order = self.card_ids()
         if item_id not in order:
             return
         idx = order.index(item_id)
@@ -392,7 +460,7 @@ class MainWindow(QMainWindow):
             return
         if checked:
             self._selection.add(item_id)
-            order = [card.item_id for card in self._cards if isinstance(card, CardWidget)]
+            order = self.card_ids()
             if item_id in order:
                 self._anchor_idx = order.index(item_id)
         else:
@@ -400,10 +468,9 @@ class MainWindow(QMainWindow):
         self._apply_selection_ui()
 
     def _apply_selection_ui(self) -> None:
-        for card in self._cards:
-            if isinstance(card, CardWidget):
-                card.set_selection_mode(self._multi_mode)
-                card.set_selected(card.item_id in self._selection)
+        for card in self.card_widgets():
+            card.set_selection_mode(self._multi_mode)
+            card.set_selected(card.item_id in self._selection)
         count = len(self._selection)
         self._selection_label.setText(f"已选 {count} 项")
         self._delete_selected_btn.setEnabled(count > 0)
@@ -411,7 +478,7 @@ class MainWindow(QMainWindow):
             Qt.CursorShape.PointingHandCursor if count > 0 else Qt.CursorShape.ForbiddenCursor
         )
 
-    def _delete_selected(self) -> None:
+    def delete_selected(self) -> None:
         if not self._selection:
             return
         count = len(self._selection)
@@ -429,7 +496,7 @@ class MainWindow(QMainWindow):
             "批量删除确认",
         )
 
-    def _edit_note(self, item_id: int) -> None:
+    def edit_note(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)
         if not item:
             return
@@ -455,7 +522,7 @@ class MainWindow(QMainWindow):
         if not image_path.is_file():
             self.show_toast("图片文件不存在")
             return
-        dialog = ImagePreviewDialog(image_path, lambda: self._copy_item(item_id), self)
+        dialog = ImagePreviewDialog(image_path, lambda: self.copy_item(item_id), self)
         dialog.exec()
 
     def _open_settings(self) -> None:

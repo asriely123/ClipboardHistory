@@ -1,18 +1,53 @@
 """历史记录卡片：内容预览、状态徽章与带图标操作。"""
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtGui import QAction, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout
 
+from app.constants import format_time
 from app.icons import apply_button_icon, make_action_icon
-from app.theme import COLORS, ThemedCheckBox, apply_card_shadow
-from app.utils import format_time
+from app.theme import COLORS, ThemedCheckBox
 
 THUMBNAIL_SIZE = 160
 THUMBNAIL_PADDING = 8
+THUMBNAIL_CACHE_MAX = 200
 LONG_TEXT_CHARS = 100
 LONG_TEXT_NEWLINES = 2
+
+_THUMBNAIL_CACHE: OrderedDict[tuple[str, int, int, int], QPixmap] = OrderedDict()
+
+
+def clear_thumbnail_cache() -> None:
+    """清空缩略图内存缓存。"""
+    _THUMBNAIL_CACHE.clear()
+
+
+def load_thumbnail_pixmap(image_path: Path, max_size: int) -> QPixmap:
+    """读取并按目标边长缩放图片缩略图（按文件指纹做 LRU 内存缓存）。"""
+    try:
+        stat = image_path.stat()
+    except OSError:
+        return QPixmap()
+    key = (str(image_path), stat.st_mtime_ns, stat.st_size, max_size)
+    cached = _THUMBNAIL_CACHE.get(key)
+    if cached is not None:
+        _THUMBNAIL_CACHE.move_to_end(key)
+        return cached
+    pixmap = QPixmap(str(image_path))
+    if pixmap.isNull():
+        return pixmap
+    scaled = pixmap.scaled(
+        max_size,
+        max_size,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    _THUMBNAIL_CACHE[key] = scaled
+    while len(_THUMBNAIL_CACHE) > THUMBNAIL_CACHE_MAX:
+        _THUMBNAIL_CACHE.popitem(last=False)
+    return scaled
 
 
 class ClickableLabel(QLabel):
@@ -51,11 +86,10 @@ class CardWidget(QFrame):
         self._checkbox = None
         self._selection_mode = False
         self._selected = False
-        self._permanent_btn = None
+        self._permanent_action: QAction | None = None
         self._more_btn = None
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        apply_card_shadow(self)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -78,18 +112,16 @@ class CardWidget(QFrame):
             self._thumbnail.setCursor(Qt.CursorShape.PointingHandCursor)
             self._thumbnail.setToolTip("点击查看大图")
             raw_image_path = item.get("image_path")
-            pixmap = QPixmap(str(images_dir / raw_image_path)) if raw_image_path else QPixmap()
-            if pixmap.isNull():
+            target_size = THUMBNAIL_SIZE - THUMBNAIL_PADDING
+            scaled = (
+                load_thumbnail_pixmap(images_dir / raw_image_path, target_size)
+                if raw_image_path
+                else QPixmap()
+            )
+            if scaled.isNull():
                 self._thumbnail.setPixmap(make_action_icon("image").pixmap(42, 42))
             else:
-                self._thumbnail.setPixmap(
-                    pixmap.scaled(
-                        THUMBNAIL_SIZE - THUMBNAIL_PADDING,
-                        THUMBNAIL_SIZE - THUMBNAIL_PADDING,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
+                self._thumbnail.setPixmap(scaled)
             self._thumbnail.clicked.connect(self._on_thumbnail_clicked)
             layout.addWidget(self._thumbnail)
         else:
@@ -114,7 +146,7 @@ class CardWidget(QFrame):
                 self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 self._expand_btn.setFixedHeight(26)
                 apply_button_icon(self._expand_btn, "chevron_down", COLORS["accent"])
-                self._expand_btn.clicked.connect(self._toggle_expand)
+                self._expand_btn.clicked.connect(self.toggle_expand)
                 content_box.addWidget(self._expand_btn, 0, Qt.AlignmentFlag.AlignLeft)
         else:
             title_row = QHBoxLayout()
@@ -152,7 +184,7 @@ class CardWidget(QFrame):
         content_box.addStretch(1)
         layout.addLayout(content_box, 1)
 
-        # 操作区：复制保持可见，低频管理动作收进稳定的“更多”入口。
+        # 操作区：复制保持可见，低频管理动作收进稳定的「更多」入口。
         buttons = QVBoxLayout()
         buttons.setSpacing(8)
         copy_btn = QPushButton("复制")
@@ -169,16 +201,16 @@ class CardWidget(QFrame):
         pin_action.setIcon(make_action_icon("pin", COLORS["pin"] if item["pinned"] else COLORS["accent"]))
         pin_action.triggered.connect(lambda _checked=False: self.pin_requested.emit(self.item_id))
 
-        self._permanent_btn = more_menu.addAction(
+        self._permanent_action = more_menu.addAction(
             "取消永久保存" if item.get("permanent") else "永久保存"
         )
-        self._permanent_btn.setIcon(
+        self._permanent_action.setIcon(
             make_action_icon(
                 "bookmark",
                 COLORS["success"] if item.get("permanent") else COLORS["accent"],
             )
         )
-        self._permanent_btn.triggered.connect(
+        self._permanent_action.triggered.connect(
             lambda _checked=False: self.permanent_requested.emit(self.item_id)
         )
 
@@ -210,7 +242,24 @@ class CardWidget(QFrame):
     def _is_long_text(content: str) -> bool:
         return len(content) > LONG_TEXT_CHARS or content.count("\n") > LONG_TEXT_NEWLINES
 
-    def _toggle_expand(self) -> None:
+    @property
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    @property
+    def has_expand_button(self) -> bool:
+        return self._expand_btn is not None
+
+    def more_actions(self) -> list[QAction]:
+        """返回「更多」菜单中的非分隔符管理动作列表。"""
+        if self._more_btn is None or self._more_btn.menu() is None:
+            return []
+        return [a for a in self._more_btn.menu().actions() if not a.isSeparator()]
+
+    def permanent_action_text(self) -> str:
+        return self._permanent_action.text() if self._permanent_action is not None else ""
+
+    def toggle_expand(self) -> None:
         if self._preview is None or self._expand_btn is None:
             return
         self._expanded = not self._expanded

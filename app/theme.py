@@ -1,8 +1,8 @@
 """全局主题：草莓奶油色的淡粉可爱风格。"""
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QCheckBox, QGraphicsDropShadowEffect, QWidget
+from PySide6.QtWidgets import QCheckBox, QGraphicsDropShadowEffect, QLabel, QWidget
 
 
 COLORS = {
@@ -113,12 +113,48 @@ class ThemedCheckBox(QCheckBox):
 
 
 def apply_card_shadow(widget: QWidget, *, strength: int = 34) -> None:
-    """为白色内容表面添加统一的轻粉阴影。"""
+    """为少量重点容器（如工具栏、设置分组）添加统一的轻粉阴影。"""
     effect = QGraphicsDropShadowEffect(widget)
     effect.setBlurRadius(18)
     effect.setOffset(0, 4)
     effect.setColor(QColor(200, 70, 122, strength))
     widget.setGraphicsEffect(effect)
+
+
+class ToastBanner(QLabel):
+    """底部居中悬浮胶囊提示，自动跟随父容器尺寸变化重定位。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__("", parent)
+        self.setObjectName("toast")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        parent.installEventFilter(self)
+
+    def show_message(self, text: str, duration_ms: int = 1600) -> None:
+        self.setText(text)
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(duration_ms)
+
+    def reposition(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        x = (parent.width() - self.width()) // 2
+        y = parent.height() - self.height() - 34
+        self.move(max(x, 8), max(y, 8))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.parentWidget() and event.type() == QEvent.Type.Resize and self.isVisible():
+            self.reposition()
+        return super().eventFilter(watched, event)
 
 
 APP_QSS = f"""
@@ -226,18 +262,6 @@ QPushButton#danger:hover {{
     background: {COLORS['danger_soft']};
     border-color: #E28CA8;
 }}
-QPushButton#pin_active {{
-    background: {COLORS['pin']};
-    color: white;
-    border-color: {COLORS['pin']};
-}}
-QPushButton#pin_active:hover {{ background: #925B12; border-color: #925B12; }}
-QPushButton#permanent_active {{
-    background: {COLORS['success']};
-    color: white;
-    border-color: {COLORS['success']};
-}}
-QPushButton#permanent_active:hover {{ background: #3F7B5C; border-color: #3F7B5C; }}
 QPushButton#expand {{
     background: transparent;
     color: {COLORS['accent']};
@@ -254,15 +278,11 @@ QPushButton:disabled {{
 }}
 QPushButton#primary:disabled,
 QPushButton#secondary:disabled,
-QPushButton#danger:disabled,
-QPushButton#pin_active:disabled,
-QPushButton#permanent_active:disabled {{
+QPushButton#danger:disabled {{
     background: #F7EDF1;
     color: {COLORS['disabled']};
     border-color: #ECDCE3;
 }}
-QCheckBox {{ spacing: 8px; }}
-QCheckBox::indicator {{ width: 17px; height: 17px; }}
 QStatusBar {{
     background: {COLORS['background']};
     color: {COLORS['text_secondary']};

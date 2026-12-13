@@ -1,17 +1,65 @@
-"""剪贴板监听：自动记录文字、图片与图片文件（含 GIF）。"""
-from contextlib import contextmanager
+"""剪贴板监听与写回：自动记录文字、图片与图片文件（含 GIF），并支持自写回抑制。"""
+from contextlib import contextmanager, nullcontext
 import logging
 from pathlib import Path
 import time
+from typing import Any
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QMimeData, QObject, QUrl, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication
 
-from app.storage import MAX_IMAGE_FILE_BYTES, Storage
+from app.constants import IMAGE_FILE_SUFFIXES, MAX_IMAGE_FILE_BYTES
+from app.storage import Storage
 
 logger = logging.getLogger(__name__)
 
-IMAGE_FILE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff"}
+
+def copy_item_to_clipboard(
+    item: dict[str, Any],
+    images_dir: Path,
+    watcher: "ClipboardWatcher | None" = None,
+) -> tuple[bool, str]:
+    """将单条历史记录写回系统剪贴板，自动抑制回环监听，返回 (是否成功, 提示文案)。"""
+    clipboard = QApplication.clipboard()
+    if item["type"] == "text":
+        text = item.get("content") or ""
+        ctx = watcher.suppress_self_copy(text=text) if watcher is not None else nullcontext()
+        with ctx:
+            clipboard.setText(text)
+        return True, "已复制"
+
+    raw_path = item.get("image_path")
+    if not raw_path:
+        return False, "图片文件不存在"
+    image_path = images_dir / raw_path
+    if not image_path.is_file():
+        return False, "图片文件不存在"
+
+    if image_path.suffix.lower() == ".gif":
+        try:
+            gif_bytes = image_path.read_bytes()
+        except OSError:
+            return False, "图片文件不存在"
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(image_path.resolve()))])
+        mime.setData("image/gif", gif_bytes)
+        ctx = watcher.suppress_self_copy(image_path=image_path) if watcher is not None else nullcontext()
+        with ctx:
+            clipboard.setMimeData(mime)
+        return True, "已复制"
+
+    pixmap = QPixmap(str(image_path))
+    if pixmap.isNull():
+        return False, "图片文件不存在"
+    ctx = (
+        watcher.suppress_self_copy(image_size=(pixmap.width(), pixmap.height()))
+        if watcher is not None
+        else nullcontext()
+    )
+    with ctx:
+        clipboard.setPixmap(pixmap)
+    return True, "已复制"
 
 
 class ClipboardWatcher(QObject):
@@ -129,7 +177,7 @@ class ClipboardWatcher(QObject):
             if not url.isLocalFile():
                 continue
             path = Path(url.toLocalFile())
-            if not path.is_file() or path.suffix.lower() not in IMAGE_FILE_EXTENSIONS:
+            if not path.is_file() or path.suffix.lower() not in IMAGE_FILE_SUFFIXES:
                 continue
             try:
                 file_size = path.stat().st_size

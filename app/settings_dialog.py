@@ -14,8 +14,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import autostart
+from app.constants import MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, RECORD_MODE_OPTIONS
 from app.icons import apply_button_icon
-from app.storage import MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, Settings, Storage
+from app.storage import Settings, Storage
 from app.theme import ThemedCheckBox, apply_card_shadow
 
 PRESETS = (1, 3, 5, 7, 30)
@@ -70,10 +71,8 @@ class SettingsDialog(QDialog):
         self._auto_start_check = ThemedCheckBox("开机自动启动")
 
         self._record_combo = QComboBox()
-        self._record_combo.addItem("正常记录（文字+图片）", "all")
-        self._record_combo.addItem("仅记录文字", "text")
-        self._record_combo.addItem("仅记录图片", "image")
-        self._record_combo.addItem("完全暂停记录", "paused")
+        for mode, label, _ in RECORD_MODE_OPTIONS:
+            self._record_combo.addItem(label, mode)
         self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._record_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         form.addRow("记录模式：", self._record_combo)

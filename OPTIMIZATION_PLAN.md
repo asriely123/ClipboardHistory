@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 第 1 步 | 止血修 Bug + 工程基线规范化 | `[x] 已完成` | 修复高危 Bug、加固存储与生命周期、统一 Git/行尾/依赖/测试基线 |
 | 第 2 步 | Markdown 文档体系大瘦身与事实对齐 | `[x] 已完成` | 13 份冗余文档收拢为 4 份准确文档，消除过时与冲突描述 |
-| 第 3 步 | 性能优化 + 架构解耦 + 去重依赖 | `[ ] 待开始` | 图标/缩略图缓存、防抖、分页减负、抽离共享常量、原生热键替换 `keyboard` |
+| 第 3 步 | 性能优化 + 架构解耦 + 去重依赖 | `[x] 已完成` | 图标/缩略图缓存、防抖、分页减负、抽离共享常量、原生热键替换 `keyboard` |
 | 第 4 步 | 体验与视觉打磨 + 打包验收与收尾 | `[ ] 待开始` | 补齐键盘效率流、状态警示、高 DPI 排版、主题 Token 收口、打包并删除本文件 |
 
 ---
@@ -119,29 +119,29 @@
 
 ### 3.1 性能优化
 
-- [ ] **图标渲染缓存**（`app/icons.py`）
+- [x] **图标渲染缓存**（`app/icons.py`）
   - 按 `(name, color)` 缓存 `make_action_icon` 结果，按需缓存 `make_app_icon`，消除列表刷新时数千次重复 `QPainter` 绘图。
-- [ ] **图片缩略图缓存**（`app/card_widget.py` 或新增轻量缓存辅助）
+- [x] **图片缩略图缓存**（`app/card_widget.py` 或新增轻量缓存辅助）
   - 按 `(image_path, mtime, target_size)` 缓存已缩放的 `QPixmap`（带容量上限如 LRU 200 张），避免每次刷新主线程重复读盘解码与平滑缩放。
-- [ ] **搜索防抖**（`app/main_window.py`）
+- [x] **搜索防抖**（`app/main_window.py`）
   - `_search_edit.textChanged` 接入 150–200ms 单次 `QTimer` 防抖，避免连续键入时每字重建列表。
-- [ ] **滚动区渲染减负与分页加载**（`app/main_window.py`、`app/card_widget.py`、`app/storage.py`）
+- [x] **滚动区渲染减负与分页加载**（`app/main_window.py`、`app/card_widget.py`、`app/storage.py`）
   - 移除每张 `CardWidget` 单独挂载的 `QGraphicsDropShadowEffect`（卡片视觉改用柔和双层边框/清晰对比底色保持轻盈层次，仅在工具栏/弹窗保留少量阴影）；
   - `Storage.get_items` 支持 `offset` 分页查询；主列表默认加载首批（如 100 条），底部按需显示「加载更多」按钮，解决超过 500 条旧记录不可见且一次创建 500 个 Widget 卡顿的问题。
 
 ### 3.2 架构解耦与代码清理
 
-- [ ] **抽离单一事实源常量**（新增 `app/constants.py` 或集中管理）
+- [x] **抽离单一事实源常量**（新增 `app/constants.py` 或集中管理）
   - 统一 `IMAGE_EXTENSIONS`、`RECORD_MODES` 与四种模式的中文文案及图标映射，`storage.py`、`clipboard_watcher.py`、`tray.py`、`main_window.py`、`settings_dialog.py` 全部从同一处读取，彻底消除「暂停记录 / 完全暂停记录」等文案漂移。
-- [ ] **拆分 `MainWindow` 过重职责**
+- [x] **拆分 `MainWindow` 过重职责**
   - 抽离剪贴板写回与自监听抑制协作逻辑，减少 `main_window.py` 耦合；
   - 抽离独立 `Toast` 提示组件，并在主窗 `resizeEvent` 时自动居中重定位。
-- [ ] **清理历史死代码与命名债务**
+- [x] **清理历史死代码与命名债务**
   - 删除 `app/theme.py` 中无人使用的 `#pin_active`、`#permanent_active`、`QCheckBox::indicator` 规则；
   - 修正 `app/card_widget.py` 中 `_permanent_btn` 命名（实际为 `QAction`）及过时注释；
   - 清理已无业务引用的 `Settings.paused` 兼容属性及多余的 6 行 `app/utils.py`（并入合适模块）；
   - 减少 `tests/test_ui.py` 对组件私有属性的脆弱耦合，改用公开方法/信号或稳定接口测试。
-- [ ] **用 Windows 原生 `RegisterHotKey` 替换 `keyboard` 库**（`app/hotkey.py`、`requirements.txt`）
+- [x] **用 Windows 原生 `RegisterHotKey` 替换 `keyboard` 库**（`app/hotkey.py`、`requirements.txt`）
   - 使用 `ctypes.windll.user32.RegisterHotKey / UnregisterHotKey` 配合 Qt `QAbstractNativeEventFilter` 监听 `WM_HOTKEY`；
   - 零后台线程、无全局键盘钩子、显著降低杀软误报并兼容高权限窗口焦点场景；
   - 从 `requirements.txt` 移除 `keyboard` 依赖，并补充热键管理单元测试。
@@ -195,3 +195,4 @@
 - **2026-12-12**：完成只读全量审计，创建 `OPTIMIZATION_PLAN.md`，规划 4 步分轮优化方案。
 - **2026-12-12（第 1 步）**：完成全部 7 项高危 Bug 修复与工程/测试基线规范化；全量单元测试从 72 项扩充至 91 项并全部通过（5.95s），行尾混用全部清零；已将 `codex/pink-cute-ui` 快进合回 `main`，清理旧分支，并在 `codex/refactor-cleanup` 提交第 1 步。
 - **2026-12-13（第 2 步）**：完成 Markdown 文档大瘦身与事实对齐，将 13 份旧文档及日志脚本收拢为 `README.md`、`AGENTS.md`、`docs/设计说明.md`、`docs/开发日志.md` 4 份准确文档，全仓统一中文直角引号且零死链。
+- **2026-12-13（第 3 步）**：完成性能优化与架构解耦（图标缓存、LRU 200 缩略图缓存、180ms 搜索防抖、移除卡片阴影、100 条/页增量加载、新增 `app/constants.py` 统一常量与文案、抽离剪贴板写回与自适配 `ToastBanner`、清理死代码并删除 `app/utils.py`），用 Windows 原生 `RegisterHotKey` 替换 `keyboard`（实机 `WM_HOTKEY` 验证通过）；全量测试扩充至 100 项全通，300 条含图数据搜索耗时 19.9ms。

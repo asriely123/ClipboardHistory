@@ -18,20 +18,20 @@
 ```text
 app/
 ├── main.py                  # 程序入口：AppUserModelID、单实例守卫、托盘、监听、热键与退出清理
+├── constants.py             # 纯标准库共享常量（保留天数、图片后缀、记录模式文案/图标与时间格式化）
 ├── single_instance.py       # 基于 QLocalServer 的单实例保护与二次启动唤醒
-├── storage.py               # 纯标准库数据层：SQLite 存储、去重、图片管理、设置、过期清理、轮转日志
-├── clipboard_watcher.py     # 剪贴板监听、图片文件识别与自写回抑制
+├── storage.py               # 纯标准库数据层：SQLite 存储、分页统计、去重、图片管理、设置、过期清理、轮转日志
+├── clipboard_watcher.py     # 剪贴板监听、图片文件识别、写回剪贴板与自写回抑制
 ├── cleanup.py               # 启动与每小时定时清理调度
-├── hotkey.py                # Ctrl+Alt+V 全局快捷键注册与异常防护
+├── hotkey.py                # 基于 Windows 原生 RegisterHotKey 的 Ctrl+Alt+V 全局快捷键管理
 ├── tray.py                  # 系统托盘图标与右键菜单
 ├── autostart.py             # Windows HKCU Run 注册表开机自启管理
-├── main_window.py           # 主窗口：工具栏筛选、卡片列表、复制写回、多选批量删除与 Toast
-├── card_widget.py           # 单条历史卡片：缩略图/文本预览、状态徽章与「更多」菜单
+├── main_window.py           # 主窗口：工具栏筛选、搜索防抖、增量分页列表、多选批量删除
+├── card_widget.py           # 单条历史卡片：LRU 缩略图缓存、文本预览、状态徽章与「更多」菜单
 ├── image_preview_dialog.py  # 图片与 GIF 动图预览弹窗（小图不拉伸，超屏等比缩小）
 ├── settings_dialog.py       # 设置弹窗：保留天数、记录模式与开机自启
-├── theme.py                 # 草莓奶油视觉 Token、全局 QSS、粉色复选框与阴影辅助
-├── icons.py                 # 程序绘制的线性功能图标与 16–256px 同源应用图标 / ICO 生成
-└── utils.py                 # 时间格式化等通用辅助
+├── theme.py                 # 草莓奶油视觉 Token、全局 QSS、粉色复选框、自适配 Toast 与阴影辅助
+└── icons.py                 # 带内存缓存的线性功能图标与 16–256px 同源应用图标 / ICO 生成
 tests/
 ├── test_storage.py          # 数据层、迁移、去重、清理与日志单测
 ├── test_background.py       # 剪贴板监听、自复制抑制、单实例、热键与定时清理单测
@@ -64,7 +64,7 @@ py -m PyInstaller --onefile --noconsole --name 历史剪贴板 --icon assets/app
 ## 5. 工作约定
 
 1. **文档同步**：功能、架构或界面规范变更时，同步更新 `docs/设计说明.md`（及面向用户可见改动时同步 `README.md`），并在完成节点于 `docs/开发日志.md` 追加简明条目。
-2. **数据层解耦**：`app/storage.py` 只依赖 Python 标准库，不引入 PySide6，确保可脱离界面独立测试。
+2. **数据层解耦**：`app/constants.py` 与 `app/storage.py` 只依赖 Python 标准库，不引入 PySide6，确保可脱离界面独立测试。
 3. **测试优先**：修改代码后必须运行全量单元测试并全部通过；修复 Bug 或新增能力须附带回归测试，测试不得依赖本地未入库的 `dist/` 产物或污染宿主环境。
 4. **中文引号规范**：文档、界面文案与注释中的中文引号统一使用「」和『』，不使用弯双引号或弯单引号。
 5. **行尾规范**：遵循 `.gitattributes`（源码与 Markdown 为 LF，`.bat` 为 CRLF）。

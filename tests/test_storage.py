@@ -257,7 +257,6 @@ class StorageTestCase(unittest.TestCase):
         self.assertEqual(reloaded.retention_days, 7)
         self.assertTrue(reloaded.auto_start)
         self.assertEqual(reloaded.record_mode, "paused")
-        self.assertTrue(reloaded.paused)
 
     def test_settings_legacy_paused_migrates(self):
         (self.data_dir / "settings.json").write_text(
@@ -352,6 +351,22 @@ class StorageTestCase(unittest.TestCase):
                 if handler not in before:
                     root.removeHandler(handler)
                     handler.close()
+
+    def test_get_items_pagination_and_count_filtered(self):
+        for i in range(15):
+            self.storage.add_text(f"条目-{i:02d}", now=100.0 + i)
+        self.storage.add_image(b"img-1", now=200.0)
+
+        self.assertEqual(self.storage.count_filtered_items(), 16)
+        self.assertEqual(self.storage.count_filtered_items(item_type="text"), 15)
+        self.assertEqual(self.storage.count_filtered_items(search="条目-1"), 5)
+
+        page1 = self.storage.get_items(item_type="text", limit=5, offset=0)
+        page2 = self.storage.get_items(item_type="text", limit=5, offset=5)
+        tail = self.storage.get_items(item_type="text", limit=0, offset=12)
+        self.assertEqual([r["content"] for r in page1], [f"条目-{i:02d}" for i in range(14, 9, -1)])
+        self.assertEqual([r["content"] for r in page2], [f"条目-{i:02d}" for i in range(9, 4, -1)])
+        self.assertEqual([r["content"] for r in tail], ["条目-02", "条目-01", "条目-00"])
 
 
 if __name__ == "__main__":

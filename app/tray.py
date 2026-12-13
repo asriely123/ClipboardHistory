@@ -3,16 +3,10 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from app.constants import RECORD_MODE_OPTIONS
 from app.icons import make_action_icon
 from app.storage import Storage
 from app.theme import COLORS
-
-RECORD_MODE_ITEMS = (
-    ("正常记录", "all"),
-    ("仅记录文字", "text"),
-    ("仅记录图片", "image"),
-    ("暂停记录", "paused"),
-)
 
 
 class TrayIcon(QSystemTrayIcon):
@@ -38,16 +32,10 @@ class TrayIcon(QSystemTrayIcon):
         self._mode_actions: list[QAction] = []
         group = QActionGroup(mode_menu)
         group.setExclusive(True)
-        for label, mode in RECORD_MODE_ITEMS:
+        for mode, label, icon_name in RECORD_MODE_OPTIONS:
             action = QAction(label, mode_menu)
             action.setCheckable(True)
             action.setData(mode)
-            icon_name = {
-                "all": "history",
-                "text": "text",
-                "image": "image",
-                "paused": "pause",
-            }[mode]
             action.setIcon(make_action_icon(icon_name, COLORS["accent"]))
             action.setChecked(storage.settings.record_mode == mode)
             group.addAction(action)

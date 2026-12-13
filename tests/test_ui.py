@@ -1,4 +1,4 @@
-"""阶段 3 界面测试（无窗口环境运行）。"""
+"""界面、主题、图标与交互性能单元测试（offscreen 环境运行）。"""
 import os
 import tempfile
 import time
@@ -13,8 +13,10 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
-from app.card_widget import THUMBNAIL_SIZE
-from app.icons import ICON_SIZES, make_action_icon, make_app_icon, save_app_ico
+from app import card_widget as card_mod
+from app import icons as icons_mod
+from app.card_widget import THUMBNAIL_SIZE, clear_thumbnail_cache
+from app.icons import ICON_SIZES, clear_icon_cache, make_action_icon, make_app_icon, save_app_ico
 from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
@@ -31,6 +33,7 @@ class UITestCase(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        clear_thumbnail_cache()
         self.storage = Storage(self._tmp.name)
         self.text_id = self.storage.add_text("苹果香蕉", now=100.0)
         self.text2_id = self.storage.add_text("会议记录", now=200.0)
@@ -39,8 +42,7 @@ class UITestCase(unittest.TestCase):
         self.window = MainWindow(self.storage)
 
     def tearDown(self):
-        self.window._allow_quit = True
-        self.window.close()
+        self.window.request_quit()
         QApplication.processEvents()
         self._tmp.cleanup()
 
@@ -52,14 +54,24 @@ class UITestCase(unittest.TestCase):
         image.save(buffer, "PNG")
         return bytes(buffer.data())
 
-    def test_cards_render_all(self):
-        self.assertEqual(len(self.window._cards), 3)
+    def _card_by_id(self, item_id: int):
+        return next(c for c in self.window.card_widgets() if c.item_id == item_id)
 
-    def test_pink_theme_tokens_are_applied(self):
+    def test_cards_render_all(self):
+        self.assertEqual(len(self.window.card_ids()), 3)
+
+    def test_cards_do_not_attach_drop_shadow_effect(self):
+        for card in self.window.card_widgets():
+            self.assertIsNone(card.graphicsEffect())
+
+    def test_pink_theme_tokens_and_no_dead_qss_selectors(self):
         self.assertEqual(COLORS["background"], "#FFF5F9")
         self.assertEqual(COLORS["accent"], "#C8467A")
         self.assertIn("QFrame#card", APP_QSS)
         self.assertNotIn("#4A90D9", APP_QSS)
+        self.assertNotIn("#pin_active", APP_QSS)
+        self.assertNotIn("#permanent_active", APP_QSS)
+        self.assertNotIn("QCheckBox::indicator", APP_QSS)
 
     def test_application_and_action_icons_render(self):
         app_icon = make_app_icon()
@@ -78,6 +90,25 @@ class UITestCase(unittest.TestCase):
             "check",
         ):
             self.assertFalse(make_action_icon(name).pixmap(20, 20).isNull())
+
+    def test_action_icon_cache_avoids_redundant_drawing(self):
+        clear_icon_cache()
+        with patch.object(icons_mod, "_draw_action_pixmap", wraps=icons_mod._draw_action_pixmap) as spy:
+            for _ in range(10):
+                make_action_icon("copy", "#FFFFFF")
+            # 10 次调用只绘制 1 轮 ACTION_ICON_SIZES（3 个尺寸）
+            self.assertEqual(spy.call_count, len(icons_mod.ACTION_ICON_SIZES))
+
+    def test_thumbnail_cache_reuses_scaled_pixmap(self):
+        clear_thumbnail_cache()
+        item = self.storage.get_item(self.image_id)
+        image_path = self.storage.images_dir / item["image_path"]
+        with patch.object(card_mod, "QPixmap", wraps=card_mod.QPixmap) as spy:
+            first = card_mod.load_thumbnail_pixmap(image_path, 152)
+            second = card_mod.load_thumbnail_pixmap(image_path, 152)
+            self.assertFalse(first.isNull())
+            self.assertEqual(first.size(), second.size())
+            self.assertEqual(spy.call_count, 1)
 
     def test_generated_ico_contains_all_sizes(self):
         ico_path = os.path.join(self._tmp.name, "app.ico")
@@ -98,93 +129,129 @@ class UITestCase(unittest.TestCase):
                 self.assertFalse(loaded.pixmap(size, size).isNull())
 
     def test_search_filters(self):
-        self.window._search_edit.setText("苹果")
-        self.assertEqual(len(self.window._cards), 1)
-        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+        self.window.set_search_text("苹果")
+        self.assertEqual(self.window.card_ids(), [self.text_id])
 
-        self.window._search_edit.setText("截图")
-        self.assertEqual(len(self.window._cards), 1)
-        self.assertEqual(self.window._cards[0].item_id, self.image_id)
+        self.window.set_search_text("截图")
+        self.assertEqual(self.window.card_ids(), [self.image_id])
 
-        self.window._search_edit.clear()
-        self.assertEqual(len(self.window._cards), 3)
+        self.window.set_search_text("")
+        self.assertEqual(len(self.window.card_ids()), 3)
+
+    def test_search_input_is_debounced(self):
+        with patch.object(self.window, "refresh", wraps=self.window.refresh) as spy:
+            self.window.set_search_text("苹", immediate=False)
+            self.window.set_search_text("苹果", immediate=False)
+            self.window.set_search_text("苹果香", immediate=False)
+            self.assertEqual(spy.call_count, 0)
+            QTest.qWait(MainWindow.SEARCH_DEBOUNCE_MS + 80)
+            self.assertEqual(spy.call_count, 1)
+        self.assertEqual(self.window.card_ids(), [self.text_id])
 
     def test_type_filter(self):
-        combo = self.window._type_combo
-        combo.setCurrentIndex(1)  # 文字
-        self.assertEqual(len(self.window._cards), 2)
-        combo.setCurrentIndex(2)  # 图片
-        self.assertEqual(len(self.window._cards), 1)
-        combo.setCurrentIndex(0)  # 全部
-        self.assertEqual(len(self.window._cards), 3)
+        self.window.set_type_filter("text")
+        self.assertEqual(len(self.window.card_ids()), 2)
+        self.window.set_type_filter("image")
+        self.assertEqual(len(self.window.card_ids()), 1)
+        self.window.set_type_filter("all")
+        self.assertEqual(len(self.window.card_ids()), 3)
+
+    def test_pagination_and_load_more_items(self):
+        for i in range(227):
+            self.storage.add_text(f"分页条目-{i}", now=400.0 + i)
+        self.window.refresh(reset_limit=True)
+
+        self.assertEqual(len(self.window.card_ids()), MainWindow.PAGE_SIZE)
+        self.assertTrue(self.window.has_more_items())
+        self.assertIn("已显示 100 / 共 230 条记录", self.window.statusBar().currentMessage())
+
+        added_1 = self.window.load_more_items()
+        self.assertEqual(added_1, MainWindow.PAGE_SIZE)
+        self.assertEqual(len(self.window.card_ids()), 200)
+        self.assertTrue(self.window.has_more_items())
+
+        added_2 = self.window.load_more_items()
+        self.assertEqual(added_2, 30)
+        self.assertEqual(len(self.window.card_ids()), 230)
+        self.assertFalse(self.window.has_more_items())
+        self.assertIn("共 230 条记录", self.window.statusBar().currentMessage())
+
+    def test_toast_banner_repositions_on_resize(self):
+        self.window.show()
+        self.window.resize(900, 640)
+        QApplication.processEvents()
+        self.window.show_toast("已复制")
+        x_before = self.window._toast.x()
+        self.window.resize(1200, 720)
+        QApplication.processEvents()
+        x_after = self.window._toast.x()
+        self.assertGreater(x_after, x_before)
 
     def test_copy_text_to_clipboard(self):
-        self.window._copy_item(self.text_id)
+        self.assertTrue(self.window.copy_item(self.text_id))
         self.assertEqual(self.app.clipboard().text(), "苹果香蕉")
 
     def test_copy_image_to_clipboard(self):
-        self.window._copy_item(self.image_id)
+        self.assertTrue(self.window.copy_item(self.image_id))
         self.assertFalse(self.app.clipboard().image().isNull())
 
     def test_card_click_does_not_copy(self):
         self.app.clipboard().setText("剪贴板原内容")
-        text_card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        text_card = self._card_by_id(self.text_id)
         QTest.mouseClick(text_card, Qt.MouseButton.LeftButton)
         self.assertEqual(self.app.clipboard().text(), "剪贴板原内容")
 
     def test_pin_moves_card_to_top(self):
-        self.window._toggle_pin(self.text_id)
+        self.window.toggle_pin(self.text_id)
         self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
-        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+        self.assertEqual(self.window.card_ids()[0], self.text_id)
 
     def test_card_more_menu_exposes_management_actions(self):
-        card = next(c for c in self.window._cards if c.item_id == self.text_id)
-        actions = [action for action in card._more_btn.menu().actions() if not action.isSeparator()]
+        card = self._card_by_id(self.text_id)
+        actions = card.more_actions()
         self.assertEqual([action.text() for action in actions], ["置顶", "永久保存", "删除"])
         actions[0].trigger()
         self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
 
     def test_permanent_button_toggles(self):
-        self.window._toggle_permanent(self.text_id)
+        self.window.toggle_permanent(self.text_id)
         self.assertEqual(self.storage.get_item(self.text_id)["permanent"], 1)
-        card = next(c for c in self.window._cards if c.item_id == self.text_id)
-        self.assertEqual(card._permanent_btn.text(), "取消永久保存")
+        card = self._card_by_id(self.text_id)
+        self.assertEqual(card.permanent_action_text(), "取消永久保存")
 
-        self.window._toggle_permanent(self.text_id)
+        self.window.toggle_permanent(self.text_id)
         self.assertEqual(self.storage.get_item(self.text_id)["permanent"], 0)
 
     def test_permanence_filter(self):
-        self.window._toggle_permanent(self.text_id)
-        combo = self.window._permanent_combo
-        combo.setCurrentIndex(combo.findData("permanent"))
-        self.assertEqual(len(self.window._cards), 1)
-        self.assertEqual(self.window._cards[0].item_id, self.text_id)
+        self.window.toggle_permanent(self.text_id)
+        self.window.set_permanent_filter("permanent")
+        self.assertEqual(self.window.card_ids(), [self.text_id])
 
-        combo.setCurrentIndex(combo.findData("temp"))
-        self.assertEqual(len(self.window._cards), 2)
+        self.window.set_permanent_filter("temp")
+        self.assertEqual(len(self.window.card_ids()), 2)
 
-        combo.setCurrentIndex(combo.findData("all"))
-        self.assertEqual(len(self.window._cards), 3)
+        self.window.set_permanent_filter("all")
+        self.assertEqual(len(self.window.card_ids()), 3)
 
     def test_delete_after_confirm(self):
         with patch.object(MainWindow, "_confirm_delete", return_value=True):
-            self.window._request_delete(self.text_id)
+            self.window.request_delete(self.text_id)
         self.assertIsNone(self.storage.get_item(self.text_id))
-        self.assertEqual(len(self.window._cards), 2)
+        self.assertEqual(len(self.window.card_ids()), 2)
 
     def test_delete_cancel_keeps_item(self):
         with patch.object(MainWindow, "_confirm_delete", return_value=False):
-            self.window._request_delete(self.text_id)
+            self.window.request_delete(self.text_id)
         self.assertIsNotNone(self.storage.get_item(self.text_id))
-        self.assertEqual(len(self.window._cards), 3)
+        self.assertEqual(len(self.window.card_ids()), 3)
 
     def test_edit_note(self):
         with patch.object(QInputDialog, "getText", return_value=("新备注", True)):
-            self.window._edit_note(self.image_id)
+            self.window.edit_note(self.image_id)
         self.assertEqual(self.storage.get_item(self.image_id)["note"], "新备注")
 
     def test_image_thumbnail_size_and_click_preview(self):
-        image_card = next(c for c in self.window._cards if c.item_id == self.image_id)
+        image_card = self._card_by_id(self.image_id)
         self.assertEqual(image_card._thumbnail.width(), THUMBNAIL_SIZE)
 
         self.app.clipboard().setText("剪贴板原内容")
@@ -217,11 +284,11 @@ class UITestCase(unittest.TestCase):
     def test_gif_card_thumbnail_static_and_copy(self):
         gif_id = self.storage.add_image(GIF_1PX, extension="gif")
         self.window.refresh()
-        card = next(c for c in self.window._cards if c.item_id == gif_id)
+        card = self._card_by_id(gif_id)
         self.assertFalse(card._thumbnail.pixmap().isNull())
 
         self.app.clipboard().clear()
-        self.window._copy_item(gif_id)
+        self.assertTrue(self.window.copy_item(gif_id))
         self.assertTrue(self.app.clipboard().mimeData().hasFormat("image/gif"))
 
     def test_gif_preview_uses_movie(self):
@@ -235,52 +302,52 @@ class UITestCase(unittest.TestCase):
     def test_long_text_expand_collapse(self):
         long_id = self.storage.add_text("长" * 120, now=400.0)
         self.window.refresh()
-        card = next(c for c in self.window._cards if c.item_id == long_id)
-        self.assertIsNotNone(card._expand_btn)
+        card = self._card_by_id(long_id)
+        self.assertTrue(card.has_expand_button)
         self.assertEqual(card._expand_btn.text(), "展开")
         self.assertEqual(card._preview.maximumHeight(), 64)
 
-        card._toggle_expand()
-        self.assertTrue(card._expanded)
+        card.toggle_expand()
+        self.assertTrue(card.is_expanded)
         self.assertEqual(card._expand_btn.text(), "收起")
         self.assertGreater(card._preview.maximumHeight(), 1000)
 
-        card._toggle_expand()
-        self.assertFalse(card._expanded)
+        card.toggle_expand()
+        self.assertFalse(card.is_expanded)
         self.assertEqual(card._expand_btn.text(), "展开")
         self.assertEqual(card._preview.maximumHeight(), 64)
 
     def test_short_text_has_no_expand_button(self):
-        card = next(c for c in self.window._cards if c.item_id == self.text_id)
-        self.assertIsNone(card._expand_btn)
+        card = self._card_by_id(self.text_id)
+        self.assertFalse(card.has_expand_button)
 
     def test_multi_select_and_batch_delete(self):
-        self.window._set_multi_mode(True)
+        self.window.set_multi_mode(True)
         self.window._on_card_clicked(self.text_id, False)
         self.window._on_card_clicked(self.image_id, False)
-        self.assertEqual(self.window._selection, {self.text_id, self.image_id})
+        self.assertEqual(self.window.selected_ids(), {self.text_id, self.image_id})
         self.assertEqual(self.window._selection_label.text(), "已选 2 项")
 
         with patch.object(MainWindow, "_confirm_delete_batch", return_value=True):
-            self.window._delete_selected()
+            self.window.delete_selected()
         self.assertIsNone(self.storage.get_item(self.text_id))
         self.assertIsNone(self.storage.get_item(self.image_id))
         self.assertIsNotNone(self.storage.get_item(self.text2_id))
-        self.assertEqual(self.window._selection, set())
+        self.assertEqual(self.window.selected_ids(), set())
 
     def test_shift_select_range(self):
-        self.window._set_multi_mode(True)
+        self.window.set_multi_mode(True)
         # 列表顺序（时间倒序）：图片(300) -> 会议记录(200) -> 苹果香蕉(100)
         self.window._on_card_clicked(self.text_id, False)  # 锚点：苹果香蕉
         self.window._on_card_clicked(self.image_id, True)  # Shift 点击图片
-        self.assertEqual(self.window._selection, {self.text_id, self.text2_id, self.image_id})
+        self.assertEqual(self.window.selected_ids(), {self.text_id, self.text2_id, self.image_id})
 
     def test_multi_mode_checkbox_visibility(self):
-        self.window._set_multi_mode(True)
-        card = next(c for c in self.window._cards if c.item_id == self.text_id)
+        self.window.set_multi_mode(True)
+        card = self._card_by_id(self.text_id)
         self.assertIsInstance(card._checkbox, ThemedCheckBox)
         self.assertFalse(card._checkbox.isHidden())
-        self.window._set_multi_mode(False)
+        self.window.set_multi_mode(False)
         self.assertTrue(card._checkbox.isHidden())
 
     def test_settings_custom_days_spin_empty_when_preset(self):
@@ -351,14 +418,12 @@ class UITestCase(unittest.TestCase):
         self.storage.save_settings(Settings(record_mode="text"))
         window = MainWindow(self.storage)
         self.assertEqual(window._record_combo.currentData(), "text")
-        window._allow_quit = True
-        window.close()
+        window.request_quit()
 
         self.storage.save_settings(Settings(record_mode="paused"))
         window2 = MainWindow(self.storage)
         self.assertEqual(window2._record_combo.currentData(), "paused")
-        window2._allow_quit = True
-        window2.close()
+        window2.request_quit()
 
     def test_settings_dialog_custom_days(self):
         with (
@@ -395,34 +460,34 @@ class UITestCase(unittest.TestCase):
         gif_dialog.close()
 
     def test_multi_select_prunes_hidden_items_on_filter_refresh(self):
-        self.window._set_multi_mode(True)
+        self.window.set_multi_mode(True)
         self.window._on_card_clicked(self.text_id, False)
         self.window._on_card_clicked(self.image_id, False)
-        self.assertEqual(self.window._selection, {self.text_id, self.image_id})
+        self.assertEqual(self.window.selected_ids(), {self.text_id, self.image_id})
 
         # 切换到仅图片，原勾选的文字记录不可见，必须从选中集自动移除
-        self.window._type_combo.setCurrentIndex(2)
-        self.assertEqual(self.window._selection, {self.image_id})
+        self.window.set_type_filter("image")
+        self.assertEqual(self.window.selected_ids(), {self.image_id})
         self.assertEqual(self.window._selection_label.text(), "已选 1 项")
 
         with patch.object(MainWindow, "_confirm_delete_batch", return_value=True):
-            self.window._delete_selected()
+            self.window.delete_selected()
         self.assertIsNone(self.storage.get_item(self.image_id))
         self.assertIsNotNone(self.storage.get_item(self.text_id))
 
     def test_multi_mode_thumbnail_click_selects_instead_of_preview(self):
-        self.window._set_multi_mode(True)
-        image_card = next(c for c in self.window._cards if c.item_id == self.image_id)
+        self.window.set_multi_mode(True)
+        image_card = self._card_by_id(self.image_id)
         previews: list[int] = []
         with patch.object(MainWindow, "_show_image_preview", side_effect=lambda item_id: previews.append(item_id)):
             QTest.mouseClick(image_card._thumbnail, Qt.MouseButton.LeftButton)
         self.assertEqual(previews, [])
-        self.assertIn(self.image_id, self.window._selection)
+        self.assertIn(self.image_id, self.window.selected_ids())
 
     def test_copy_and_preview_handle_missing_image_path_safely(self):
         self.storage._execute("UPDATE items SET image_path = NULL WHERE id = ?", (self.image_id,))
         self.window.refresh()
-        self.window._copy_item(self.image_id)
+        self.assertFalse(self.window.copy_item(self.image_id))
         self.window._show_image_preview(self.image_id)
         self.assertEqual(self.window._toast.text(), "图片文件不存在")
 
