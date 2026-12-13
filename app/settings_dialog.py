@@ -1,7 +1,6 @@
 """设置窗口：记录模式、保留天数与开机自启。"""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QFrame,
     QFormLayout,
@@ -9,7 +8,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
 )
 
@@ -17,7 +15,7 @@ from app import autostart
 from app.constants import MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, RECORD_MODE_OPTIONS
 from app.icons import apply_button_icon
 from app.storage import Settings, Storage
-from app.theme import ThemedCheckBox, apply_card_shadow
+from app.theme import COLORS, ThemedCheckBox, ThemedComboBox, ThemedSpinBox, apply_card_shadow
 
 PRESETS = (1, 3, 5, 7, 30)
 
@@ -53,7 +51,7 @@ class SettingsDialog(QDialog):
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(14)
 
-        self._preset_combo = QComboBox()
+        self._preset_combo = ThemedComboBox()
         for days in PRESETS:
             self._preset_combo.addItem(f"{days} 天", days)
         self._preset_combo.addItem("自定义…", "custom")
@@ -61,7 +59,7 @@ class SettingsDialog(QDialog):
         self._preset_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         form.addRow("保留天数：", self._preset_combo)
 
-        self._days_spin = QSpinBox()
+        self._days_spin = ThemedSpinBox()
         self._days_spin.setRange(0, MAX_RETENTION_DAYS)
         self._days_spin.setSpecialValueText(" ")  # 非自定义时显示为空（Qt 要求非空才生效）
         self._days_spin.setSuffix(" 天")
@@ -70,7 +68,7 @@ class SettingsDialog(QDialog):
 
         self._auto_start_check = ThemedCheckBox("开机自动启动")
 
-        self._record_combo = QComboBox()
+        self._record_combo = ThemedComboBox()
         for mode, label, _ in RECORD_MODE_OPTIONS:
             self._record_combo.addItem(label, mode)
         self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -102,7 +100,7 @@ class SettingsDialog(QDialog):
         save_btn = QPushButton("保存设置")
         save_btn.setObjectName("primary")
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_button_icon(save_btn, "check", "#FFFFFF")
+        apply_button_icon(save_btn, "check", COLORS["on_accent"])
         cancel_btn = QPushButton("取消")
         cancel_btn.setObjectName("secondary")
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -15,7 +15,9 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 
-ACTION_PINK = "#C8467A"
+from app.theme import COLORS
+
+ACTION_PINK = COLORS["accent"]
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 ACTION_ICON_SIZES = (16, 20, 24)
 
@@ -52,36 +54,40 @@ def _draw_pixmap(size: int) -> QPixmap:
     painter.scale(size / 100.0, size / 100.0)
 
     gradient = QLinearGradient(14, 8, 88, 94)
-    gradient.setColorAt(0, QColor("#F8AAC7"))
-    gradient.setColorAt(1, QColor("#D85C90"))
+    gradient.setColorAt(0, QColor(COLORS["icon_grad_start"]))
+    gradient.setColorAt(1, QColor(COLORS["icon_grad_end"]))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(gradient)
     painter.drawRoundedRect(QRectF(5, 5, 90, 90), 21, 21)
 
-    # 后方半透明卡片表达“历史记录”。
-    painter.setBrush(QColor(255, 255, 255, 172))
+    # 后方半透明卡片表达「历史记录」。
+    back_card = QColor(COLORS["on_accent"])
+    back_card.setAlpha(172)
+    painter.setBrush(back_card)
     painter.drawRoundedRect(QRectF(32, 20, 47, 54), 7, 7)
-    painter.setPen(QPen(QColor(216, 92, 144, 115), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    back_line = QColor(COLORS["icon_grad_end"])
+    back_line.setAlpha(115)
+    painter.setPen(QPen(back_line, 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(QPointF(43, 37), QPointF(68, 37))
     painter.drawLine(QPointF(43, 47), QPointF(66, 47))
 
     # 前方剪贴板是主体，保持小尺寸下仍可辨认。
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#FFFFFF"))
+    painter.setBrush(QColor(COLORS["on_accent"]))
     painter.drawRoundedRect(QRectF(21, 31, 52, 53), 8, 8)
-    painter.setBrush(QColor("#FFD9E6"))
+    painter.setBrush(QColor(COLORS["icon_clip"]))
     painter.drawRoundedRect(QRectF(35, 25, 25, 13), 6, 6)
-    painter.setBrush(QColor("#FFFFFF"))
+    painter.setBrush(QColor(COLORS["on_accent"]))
     painter.drawRoundedRect(QRectF(39, 28, 17, 7), 3.5, 3.5)
 
-    painter.setPen(QPen(QColor("#D85C90"), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setPen(QPen(QColor(COLORS["icon_grad_end"]), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(QPointF(32, 51), QPointF(62, 51))
     painter.drawLine(QPointF(32, 62), QPointF(58, 62))
     painter.drawLine(QPointF(32, 73), QPointF(52, 73))
 
     if size >= 24:
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(QColor(COLORS["on_accent"]))
         painter.drawPath(_sparkle_path(18, 21, 7))
         painter.drawPath(_sparkle_path(82, 79, 5.5))
 

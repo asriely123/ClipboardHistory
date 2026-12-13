@@ -48,7 +48,7 @@ class ImagePreviewDialog(QDialog):
         self._copy_btn = QPushButton("复制")
         self._copy_btn.setObjectName("primary")
         self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_button_icon(self._copy_btn, "copy", "#FFFFFF")
+        apply_button_icon(self._copy_btn, "copy", COLORS["on_accent"])
         self._copy_btn.clicked.connect(self._on_copy_clicked)
         close_btn = QPushButton("关闭")
         close_btn.setObjectName("secondary")
@@ -94,12 +94,12 @@ class ImagePreviewDialog(QDialog):
     def _on_copy_clicked(self) -> None:
         self._on_copy()
         self._copy_btn.setText("已复制")
-        apply_button_icon(self._copy_btn, "check", "#FFFFFF")
+        apply_button_icon(self._copy_btn, "check", COLORS["on_accent"])
         self._copy_timer.start(1500)
 
     def _reset_copy_btn(self) -> None:
         self._copy_btn.setText("复制")
-        apply_button_icon(self._copy_btn, "copy", "#FFFFFF")
+        apply_button_icon(self._copy_btn, "copy", COLORS["on_accent"])
 
     def closeEvent(self, event) -> None:
         if self._movie is not None:

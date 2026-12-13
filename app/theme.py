@@ -1,8 +1,23 @@
-"""全局主题：草莓奶油色的淡粉可爱风格。"""
+"""全局主题：草莓奶油色的淡粉可爱风格、自绘控件、矢量箭头样式与自适配 Toast。"""
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QCheckBox, QGraphicsDropShadowEffect, QLabel, QWidget
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProxyStyle,
+    QPushButton,
+    QSpinBox,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 COLORS = {
@@ -10,10 +25,13 @@ COLORS = {
     "accent_hover": "#B83B6D",
     "accent_pressed": "#A93260",
     "accent_soft": "#F4A0C0",
+    "on_accent": "#FFFFFF",
     "background": "#FFF5F9",
     "surface_soft": "#FFEAF2",
     "surface_hover": "#FFE0EC",
     "card": "#FFFFFF",
+    "selected_bg": "#FFF0F5",
+    "focus_bg": "#FFF8FB",
     "text": "#6B4557",
     "text_secondary": "#7D5B6B",
     "border": "#F4C6D8",
@@ -21,12 +39,110 @@ COLORS = {
     "danger": "#C84066",
     "danger_hover": "#B33358",
     "danger_soft": "#FFF0F4",
+    "danger_border": "#EDB5C7",
+    "danger_border_hover": "#E28CA8",
     "success": "#4F8F6E",
     "success_soft": "#EAF7F0",
     "pin": "#A96917",
     "pin_soft": "#FFF3D9",
+    "pin_border": "#F1D49A",
     "disabled": "#A98B98",
+    "disabled_bg": "#F7EDF1",
+    "disabled_border": "#ECDCE3",
+    "disabled_border_strong": "#DCC9D1",
+    "toast_bg": "rgba(107, 69, 87, 238)",
+    "icon_grad_start": "#F8AAC7",
+    "icon_grad_end": "#D85C90",
+    "icon_clip": "#FFD9E6",
 }
+
+
+def _draw_chevron(painter: QPainter, rect: QRectF, *, up: bool, color: QColor) -> None:
+    cx = rect.center().x()
+    cy = rect.center().y()
+    half_w = min(4.2, rect.width() * 0.28)
+    half_h = min(2.4, rect.height() * 0.24)
+    if up:
+        pts = (
+            QPointF(cx - half_w, cy + half_h),
+            QPointF(cx, cy - half_h),
+            QPointF(cx + half_w, cy + half_h),
+        )
+    else:
+        pts = (
+            QPointF(cx - half_w, cy - half_h),
+            QPointF(cx, cy + half_h),
+            QPointF(cx + half_w, cy - half_h),
+        )
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(
+        QPen(
+            color,
+            1.8,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+    )
+    painter.drawPolyline(QPolygonF(pts))
+    painter.restore()
+
+
+class StrawberryStyle(QProxyStyle):
+    """统一绘制菜单按钮等的圆角粉系矢量箭头。"""
+
+    _ARROW_PRIMITIVES = {
+        QStyle.PrimitiveElement.PE_IndicatorArrowDown,
+        QStyle.PrimitiveElement.PE_IndicatorArrowUp,
+        QStyle.PrimitiveElement.PE_IndicatorSpinDown,
+        QStyle.PrimitiveElement.PE_IndicatorSpinUp,
+    }
+
+    def drawPrimitive(self, element, option, painter, widget=None) -> None:  # noqa: N802
+        if element in self._ARROW_PRIMITIVES and option is not None:
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            if not enabled:
+                color = QColor(COLORS["disabled"])
+            elif hovered:
+                color = QColor(COLORS["accent_hover"])
+            else:
+                color = QColor(COLORS["accent"])
+            is_up = element in (
+                QStyle.PrimitiveElement.PE_IndicatorArrowUp,
+                QStyle.PrimitiveElement.PE_IndicatorSpinUp,
+            )
+            _draw_chevron(painter, QRectF(option.rect), up=is_up, color=color)
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+
+class ThemedComboBox(QComboBox):
+    """自带抗锯齿粉色下拉箭头的组合框（不受 QSS drop-down 遮蔽影响）。"""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        color = QColor(COLORS["accent"] if self.isEnabled() else COLORS["disabled"])
+        arrow_rect = QRectF(self.width() - 26, 0, 22, self.height())
+        _draw_chevron(painter, arrow_rect, up=False, color=color)
+        painter.end()
+
+
+class ThemedSpinBox(QSpinBox):
+    """自带抗锯齿粉色上下微调箭头的数字输入框。"""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        color = QColor(COLORS["accent"] if self.isEnabled() else COLORS["disabled"])
+        half_h = self.height() / 2.0
+        up_rect = QRectF(self.width() - 23, 2, 20, max(8.0, half_h - 2))
+        down_rect = QRectF(self.width() - 23, half_h, 20, max(8.0, half_h - 2))
+        _draw_chevron(painter, up_rect, up=True, color=color)
+        _draw_chevron(painter, down_rect, up=False, color=color)
+        painter.end()
 
 
 class ThemedCheckBox(QCheckBox):
@@ -68,8 +184,8 @@ class ThemedCheckBox(QCheckBox):
         box = QRectF(1.5, (self.height() - 18) / 2, 18, 18)
 
         if not self.isEnabled():
-            fill = QColor("#F7EDF1")
-            border = QColor("#DCC9D1")
+            fill = QColor(COLORS["disabled_bg"])
+            border = QColor(COLORS["disabled_border_strong"])
         elif self.isChecked():
             fill = QColor(COLORS["accent"])
             border = QColor(COLORS["accent"])
@@ -87,7 +203,7 @@ class ThemedCheckBox(QCheckBox):
         if self.isChecked():
             painter.setPen(
                 QPen(
-                    QColor("#FFFFFF"),
+                    QColor(COLORS["on_accent"]),
                     2.2,
                     Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap,
@@ -117,7 +233,9 @@ def apply_card_shadow(widget: QWidget, *, strength: int = 34) -> None:
     effect = QGraphicsDropShadowEffect(widget)
     effect.setBlurRadius(18)
     effect.setOffset(0, 4)
-    effect.setColor(QColor(200, 70, 122, strength))
+    shadow_color = QColor(COLORS["accent"])
+    shadow_color.setAlpha(strength)
+    effect.setColor(shadow_color)
     widget.setGraphicsEffect(effect)
 
 
@@ -157,6 +275,68 @@ class ToastBanner(QLabel):
         return super().eventFilter(watched, event)
 
 
+class NoteEditDialog(QDialog):
+    """统一草莓奶油风格的图片备注编辑弹窗（替代原生 QInputDialog）。"""
+
+    def __init__(self, current_note: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("编辑备注")
+        self.setModal(True)
+        self.setMinimumWidth(420)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(14)
+
+        panel = QFrame()
+        panel.setObjectName("settings_group")
+        apply_card_shadow(panel, strength=22)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(16, 16, 16, 16)
+        panel_layout.setSpacing(10)
+
+        title = QLabel("图片备注")
+        title.setObjectName("section_title")
+        panel_layout.addWidget(title)
+
+        hint = QLabel("添加关键词后可在顶部搜索框中快速检索这张图片，留空则清除备注。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        panel_layout.addWidget(hint)
+
+        self._input = QLineEdit(current_note)
+        self._input.setPlaceholderText("输入备注内容…")
+        self._input.setClearButtonEnabled(True)
+        self._input.setFixedHeight(40)
+        self._input.selectAll()
+        self._input.returnPressed.connect(self.accept)
+        panel_layout.addWidget(self._input)
+        layout.addWidget(panel)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.setObjectName("secondary")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        save_btn = QPushButton("保存备注")
+        save_btn.setObjectName("primary")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.setDefault(True)
+        from app.icons import apply_button_icon
+
+        apply_button_icon(save_btn, "check", COLORS["on_accent"])
+        save_btn.clicked.connect(self.accept)
+        buttons.addWidget(cancel_btn)
+        buttons.addWidget(save_btn)
+        layout.addLayout(buttons)
+
+        self._input.setFocus()
+
+    def note_text(self) -> str:
+        return self._input.text().strip()
+
+
 APP_QSS = f"""
 QWidget {{
     font-family: "Microsoft YaHei UI";
@@ -166,7 +346,7 @@ QWidget {{
 QMainWindow, QDialog {{ background: {COLORS['background']}; }}
 QToolTip {{
     background: {COLORS['text']};
-    color: white;
+    color: {COLORS['on_accent']};
     border: none;
     border-radius: 7px;
     padding: 5px 8px;
@@ -177,7 +357,7 @@ QLineEdit {{
     border-radius: 10px;
     padding: 8px 12px;
     selection-background-color: {COLORS['accent']};
-    selection-color: white;
+    selection-color: {COLORS['on_accent']};
 }}
 QLineEdit:hover {{ border-color: {COLORS['border_hover']}; }}
 QLineEdit:focus {{
@@ -197,7 +377,15 @@ QComboBox:focus {{
     border: 2px solid {COLORS['accent']};
     padding: 6px 27px 6px 10px;
 }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    border: none;
+    width: 26px;
+    border-top-right-radius: 9px;
+    border-bottom-right-radius: 9px;
+}}
+QComboBox::drop-down:hover {{ background: {COLORS['surface_hover']}; }}
 QComboBox QAbstractItemView {{
     background: {COLORS['card']};
     border: 1px solid {COLORS['border']};
@@ -211,7 +399,7 @@ QPushButton {{
     background: {COLORS['card']};
     border: 1px solid {COLORS['border']};
     border-radius: 11px;
-    padding: 7px 12px;
+    padding: 6px 12px;
     color: {COLORS['text']};
     font-weight: 600;
 }}
@@ -227,13 +415,13 @@ QPushButton:checked {{
 QPushButton:pressed {{
     background: {COLORS['surface_hover']};
     border-color: {COLORS['accent_soft']};
-    padding-top: 8px;
-    padding-bottom: 6px;
+    padding-top: 7px;
+    padding-bottom: 5px;
 }}
-QPushButton:focus {{ border: 2px solid {COLORS['accent']}; padding: 6px 11px; }}
+QPushButton:focus {{ border: 2px solid {COLORS['accent']}; padding: 5px 11px; }}
 QPushButton#primary {{
     background: {COLORS['accent']};
-    color: white;
+    color: {COLORS['on_accent']};
     border: 1px solid {COLORS['accent']};
 }}
 QPushButton#primary:hover {{
@@ -252,36 +440,50 @@ QPushButton#secondary:hover {{
     background: {COLORS['surface_soft']};
     border-color: {COLORS['accent_soft']};
 }}
+QPushButton#icon_btn {{
+    background: {COLORS['card']};
+    border: 1px solid {COLORS['border']};
+    border-radius: 10px;
+    padding: 4px;
+}}
+QPushButton#icon_btn:hover {{
+    background: {COLORS['surface_soft']};
+    border-color: {COLORS['border_hover']};
+}}
+QPushButton#icon_btn[pinned="true"] {{
+    background: {COLORS['pin_soft']};
+    border-color: {COLORS['pin_border']};
+}}
 QPushButton#danger {{
     color: {COLORS['danger']};
     background: {COLORS['card']};
-    border-color: #EDB5C7;
+    border-color: {COLORS['danger_border']};
 }}
 QPushButton#danger:hover {{
     color: {COLORS['danger_hover']};
     background: {COLORS['danger_soft']};
-    border-color: #E28CA8;
+    border-color: {COLORS['danger_border_hover']};
 }}
 QPushButton#expand {{
     background: transparent;
     color: {COLORS['accent']};
     border: none;
     border-radius: 8px;
-    padding: 4px 8px;
+    padding: 3px 8px;
     font-size: 12px;
 }}
 QPushButton#expand:hover {{ background: {COLORS['surface_soft']}; }}
 QPushButton:disabled {{
-    background: #F7EDF1;
+    background: {COLORS['disabled_bg']};
     color: {COLORS['disabled']};
-    border-color: #ECDCE3;
+    border-color: {COLORS['disabled_border']};
 }}
 QPushButton#primary:disabled,
 QPushButton#secondary:disabled,
 QPushButton#danger:disabled {{
-    background: #F7EDF1;
+    background: {COLORS['disabled_bg']};
     color: {COLORS['disabled']};
-    border-color: #ECDCE3;
+    border-color: {COLORS['disabled_border']};
 }}
 QStatusBar {{
     background: {COLORS['background']};
@@ -308,19 +510,43 @@ QSpinBox {{
     background: {COLORS['surface_soft']};
     border: 1px solid {COLORS['border']};
     border-radius: 10px;
-    padding: 7px 9px;
+    padding: 7px 26px 7px 10px;
 }}
 QSpinBox:hover {{ border-color: {COLORS['border_hover']}; }}
-QSpinBox:focus {{ background: {COLORS['card']}; border: 2px solid {COLORS['accent']}; }}
+QSpinBox:focus {{ background: {COLORS['card']}; border: 2px solid {COLORS['accent']}; padding: 6px 25px 6px 9px; }}
 QSpinBox:disabled {{
-    background: #F7EDF1;
+    background: {COLORS['disabled_bg']};
     color: {COLORS['disabled']};
-    border-color: #ECDCE3;
+    border-color: {COLORS['disabled_border']};
 }}
+QSpinBox::up-button, QSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 22px;
+    border: none;
+    background: transparent;
+}}
+QSpinBox::up-button {{
+    subcontrol-position: top right;
+    border-top-right-radius: 9px;
+}}
+QSpinBox::down-button {{
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 9px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {COLORS['surface_hover']}; }}
 QFrame#toolbar, QFrame#settings_group {{
     background: {COLORS['card']};
     border: 1px solid {COLORS['border']};
     border-radius: 16px;
+}}
+QFrame#mode_banner {{
+    background: {COLORS['pin_soft']};
+    border: 1px solid {COLORS['pin_border']};
+    border-radius: 14px;
+}}
+QFrame#mode_banner[mode="paused"] {{
+    background: {COLORS['danger_soft']};
+    border: 1px solid {COLORS['danger_border']};
 }}
 QFrame#selection_bar {{
     background: {COLORS['surface_soft']};
@@ -333,14 +559,20 @@ QFrame#card {{
     border-radius: 16px;
 }}
 QFrame#card:hover {{ border-color: {COLORS['border_hover']}; }}
+QFrame#card[focused="true"] {{
+    border: 1.5px solid {COLORS['accent_soft']};
+    background: {COLORS['focus_bg']};
+}}
 QFrame#card[selected="true"] {{
     border: 2px solid {COLORS['accent']};
-    background: #FFF0F5;
+    background: {COLORS['selected_bg']};
 }}
+QLabel#mode_banner_text {{ color: {COLORS['pin']}; font-weight: 600; font-size: 13px; }}
+QLabel#mode_banner_text[mode="paused"] {{ color: {COLORS['danger']}; }}
 QLabel#type_badge {{
     background: {COLORS['surface_soft']};
     border: 1px solid {COLORS['border']};
-    border-radius: 22px;
+    border-radius: 20px;
 }}
 QLabel#thumbnail {{
     background: {COLORS['surface_soft']};
@@ -392,8 +624,8 @@ QLabel#empty_icon {{
     border-radius: 28px;
 }}
 QLabel#toast {{
-    background: rgba(107, 69, 87, 238);
-    color: white;
+    background: {COLORS['toast_bg']};
+    color: {COLORS['on_accent']};
     border-radius: 16px;
     padding: 9px 18px;
 }}

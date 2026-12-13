@@ -26,11 +26,11 @@ app/
 ├── hotkey.py                # 基于 Windows 原生 RegisterHotKey 的 Ctrl+Alt+V 全局快捷键管理
 ├── tray.py                  # 系统托盘图标与右键菜单
 ├── autostart.py             # Windows HKCU Run 注册表开机自启管理
-├── main_window.py           # 主窗口：工具栏筛选、搜索防抖、增量分页列表、多选批量删除
-├── card_widget.py           # 单条历史卡片：LRU 缩略图缓存、文本预览、状态徽章与「更多」菜单
+├── main_window.py           # 主窗口：键盘效率流、清晰筛选、模式警示横幅、搜索防抖、增量分页与多选
+├── card_widget.py           # 单条历史卡片：LRU 缩略图缓存、精确行高省略、快捷置顶与「更多」菜单
 ├── image_preview_dialog.py  # 图片与 GIF 动图预览弹窗（小图不拉伸，超屏等比缩小）
 ├── settings_dialog.py       # 设置弹窗：保留天数、记录模式与开机自启
-├── theme.py                 # 草莓奶油视觉 Token、全局 QSS、粉色复选框、自适配 Toast 与阴影辅助
+├── theme.py                 # 草莓奶油全量 Token、矢量控件样式、粉色复选框、备注弹窗与自适配 Toast
 └── icons.py                 # 带内存缓存的线性功能图标与 16–256px 同源应用图标 / ICO 生成
 tests/
 ├── test_storage.py          # 数据层、迁移、去重、清理与日志单测

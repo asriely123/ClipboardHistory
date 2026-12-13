@@ -1,5 +1,6 @@
 """界面、主题、图标与交互性能单元测试（offscreen 环境运行）。"""
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -11,17 +12,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from app import card_widget as card_mod
 from app import icons as icons_mod
-from app.card_widget import THUMBNAIL_SIZE, clear_thumbnail_cache
+from app.card_widget import THUMBNAIL_SIZE, build_collapsed_preview, clear_thumbnail_cache
 from app.icons import ICON_SIZES, clear_icon_cache, make_action_icon, make_app_icon, save_app_ico
 from app.image_preview_dialog import ImagePreviewDialog
 from app.main_window import MainWindow
 from app.settings_dialog import PRESETS, SettingsDialog
 from app.storage import SECONDS_PER_DAY, Settings, Storage
-from app.theme import APP_QSS, COLORS, ThemedCheckBox
+from app.theme import APP_QSS, COLORS, NoteEditDialog, StrawberryStyle, ThemedCheckBox
 
 GIF_1PX = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
@@ -246,9 +247,15 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(len(self.window.card_ids()), 3)
 
     def test_edit_note(self):
-        with patch.object(QInputDialog, "getText", return_value=("新备注", True)):
+        with patch.object(MainWindow, "_prompt_note", return_value=("新备注", True)):
             self.window.edit_note(self.image_id)
         self.assertEqual(self.storage.get_item(self.image_id)["note"], "新备注")
+
+    def test_note_edit_dialog_returns_trimmed_text(self):
+        dialog = NoteEditDialog("  原备注  ")
+        dialog._input.setText("  会议截图备注  ")
+        self.assertEqual(dialog.note_text(), "会议截图备注")
+        dialog.close()
 
     def test_image_thumbnail_size_and_click_preview(self):
         image_card = self._card_by_id(self.image_id)
@@ -300,22 +307,34 @@ class UITestCase(unittest.TestCase):
         dialog.close()
 
     def test_long_text_expand_collapse(self):
-        long_id = self.storage.add_text("长" * 120, now=400.0)
+        long_text = "长" * 140
+        long_id = self.storage.add_text(long_text, now=400.0)
         self.window.refresh()
         card = self._card_by_id(long_id)
         self.assertTrue(card.has_expand_button)
         self.assertEqual(card._expand_btn.text(), "展开")
-        self.assertEqual(card._preview.maximumHeight(), 64)
+        collapsed_lines, has_more = card._preview._layout_visual_lines(260)
+        self.assertEqual(len(collapsed_lines), 3)
+        self.assertTrue(has_more)
+        self.assertTrue(collapsed_lines[-1].endswith("…"))
+        collapsed_h = card._preview.heightForWidth(260)
 
         card.toggle_expand()
         self.assertTrue(card.is_expanded)
         self.assertEqual(card._expand_btn.text(), "收起")
-        self.assertGreater(card._preview.maximumHeight(), 1000)
+        expanded_lines, exp_more = card._preview._layout_visual_lines(260)
+        self.assertFalse(exp_more)
+        self.assertGreater(len(expanded_lines), 3)
+        self.assertGreater(card._preview.heightForWidth(260), collapsed_h)
 
         card.toggle_expand()
         self.assertFalse(card.is_expanded)
         self.assertEqual(card._expand_btn.text(), "展开")
-        self.assertEqual(card._preview.maximumHeight(), 64)
+        self.assertEqual(card._preview.heightForWidth(260), collapsed_h)
+
+    def test_collapsed_preview_respects_line_limit(self):
+        preview = build_collapsed_preview("第一行\n第二行\n第三行\n第四行")
+        self.assertEqual(preview, "第一行\n第二行\n第三行…")
 
     def test_short_text_has_no_expand_button(self):
         card = self._card_by_id(self.text_id)
@@ -490,6 +509,108 @@ class UITestCase(unittest.TestCase):
         self.assertFalse(self.window.copy_item(self.image_id))
         self.window._show_image_preview(self.image_id)
         self.assertEqual(self.window._toast.text(), "图片文件不存在")
+
+    def test_filter_combos_have_distinct_clear_labels(self):
+        type_labels = [
+            self.window._type_combo.itemText(i) for i in range(self.window._type_combo.count())
+        ]
+        perm_labels = [
+            self.window._permanent_combo.itemText(i)
+            for i in range(self.window._permanent_combo.count())
+        ]
+        self.assertEqual(type_labels, ["全部类型", "仅文字", "仅图片"])
+        self.assertEqual(perm_labels, ["全部保存", "仅临时", "仅永久"])
+
+    def test_mode_banner_visibility_and_restore_button(self):
+        self.assertFalse(self.window.mode_banner_visible())
+        emitted: list[str] = []
+        self.window.record_mode_changed.connect(emitted.append)
+
+        self.window.set_record_mode("paused")
+        self.assertTrue(self.window.mode_banner_visible())
+        self.assertIn("暂停记录", self.window._mode_banner_label.text())
+
+        self.window.set_record_mode("text")
+        self.assertTrue(self.window.mode_banner_visible())
+        self.assertIn("仅记录文字", self.window._mode_banner_label.text())
+
+        self.window._restore_mode_btn.click()
+        self.assertFalse(self.window.mode_banner_visible())
+        self.assertEqual(self.storage.settings.record_mode, "all")
+        self.assertEqual(emitted[-1], "all")
+
+    def test_keyboard_navigation_and_enter_copy(self):
+        # 倒序：image_id (300) -> text2_id (200) -> text_id (100)
+        self.assertIsNone(self.window.focused_item_id())
+        self.assertEqual(self.window.move_focus(1), self.image_id)
+        self.assertEqual(self.window.move_focus(1), self.text2_id)
+        self.assertEqual(self.window.move_focus(1), self.text_id)
+        self.assertEqual(self.window.move_focus(1), self.text_id)  # 底部不越界
+        self.assertEqual(self.window.move_focus(-1), self.text2_id)
+
+        self.assertTrue(self.window.copy_focused_item())
+        self.assertEqual(self.app.clipboard().text(), "会议记录")
+
+    def test_escape_three_level_fallback(self):
+        self.window.show()
+        self.window.set_search_text("苹果")
+        self.window.set_multi_mode(True)
+
+        # 第 1 次 Esc：退出多选
+        self.window.handle_escape()
+        self.assertFalse(self.window._multi_mode)
+        self.assertEqual(self.window._search_edit.text(), "苹果")
+        self.assertTrue(self.window.isVisible())
+
+        # 第 2 次 Esc：清空搜索
+        self.window.handle_escape()
+        self.assertEqual(self.window._search_edit.text(), "")
+        self.assertEqual(len(self.window.card_ids()), 3)
+        self.assertTrue(self.window.isVisible())
+
+        # 第 3 次 Esc：隐藏主窗口
+        self.window.handle_escape()
+        self.assertFalse(self.window.isVisible())
+
+    def test_multi_mode_select_all_and_delete_shortcut(self):
+        self.window.set_multi_mode(True)
+        count = self.window.select_all_visible()
+        self.assertEqual(count, 3)
+        self.assertEqual(self.window.selected_ids(), {self.text_id, self.text2_id, self.image_id})
+
+        with patch.object(MainWindow, "_confirm_delete_batch", return_value=True):
+            self.window._on_delete_shortcut()
+        self.assertEqual(self.storage.count_items(), 0)
+
+    def test_show_and_raise_selects_search_text(self):
+        self.window.set_search_text("会议")
+        self.window.show_and_raise()
+        self.assertEqual(self.window._search_edit.selectedText(), "会议")
+
+    def test_quick_pin_button_toggles_pin(self):
+        card = self._card_by_id(self.text_id)
+        self.assertIsNotNone(card._pin_btn)
+        card._pin_btn.click()
+        self.assertTrue(self.storage.get_item(self.text_id)["pinned"])
+        self.assertEqual(self.window.card_ids()[0], self.text_id)
+
+    def test_no_hardcoded_hex_colors_outside_theme_palette(self):
+        app_dir = Path(__file__).resolve().parents[1] / "app"
+        hex_re = re.compile(r"#[0-9A-Fa-f]{6}\b")
+        offenders: list[tuple[str, str]] = []
+        for py_file in sorted(app_dir.glob("*.py")):
+            text = py_file.read_text(encoding="utf-8")
+            if py_file.name == "theme.py":
+                # theme.py 仅允许 COLORS 字典块内出现十六进制色值
+                text = text.split("COLORS = {", 1)[1].split("}", 1)[1]
+            for match in hex_re.findall(text):
+                offenders.append((py_file.name, match))
+        self.assertEqual(offenders, [])
+
+    def test_strawberry_style_renders_controls_cleanly(self):
+        style = StrawberryStyle()
+        self.window._type_combo.setStyle(style)
+        self.assertFalse(self.window._type_combo.grab().isNull())
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
-"""主窗口：淡粉卡片界面、搜索防抖、分页加载、记录模式与批量操作。"""
+"""主窗口：淡粉卡片界面、键盘效率流、搜索防抖、分页加载、记录模式警示与批量操作。"""
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -25,10 +25,16 @@ from app.icons import apply_button_icon, make_action_icon
 from app.image_preview_dialog import ImagePreviewDialog
 from app.settings_dialog import SettingsDialog
 from app.storage import Storage
-from app.theme import COLORS, ToastBanner, apply_card_shadow
+from app.theme import COLORS, NoteEditDialog, ThemedComboBox, ToastBanner, apply_card_shadow
 
 if TYPE_CHECKING:
     from app.clipboard_watcher import ClipboardWatcher
+
+MODE_BANNER_MESSAGES = {
+    "paused": "当前已暂停记录，新复制的内容不会被保存（已存记录仍可正常查看与复制）",
+    "text": "当前为「仅记录文字」模式，新复制的图片不会被保存",
+    "image": "当前为「仅记录图片」模式，新复制的文字不会被保存",
+}
 
 
 class MainWindow(QMainWindow):
@@ -48,6 +54,7 @@ class MainWindow(QMainWindow):
         self._multi_mode = False
         self._selection: set[int] = set()
         self._anchor_idx: int | None = None
+        self._focused_item_id: int | None = None
         self._display_limit = self.PAGE_SIZE
         self._total_count = 0
         self._load_more_btn: QPushButton | None = None
@@ -61,6 +68,7 @@ class MainWindow(QMainWindow):
         self.resize(980, 700)
         self.setMinimumSize(820, 560)
         self._build_ui()
+        self._setup_shortcuts()
         self._toast = ToastBanner(self._root)
         self.refresh()
 
@@ -69,70 +77,96 @@ class MainWindow(QMainWindow):
         self._root = root
         layout = QVBoxLayout(root)
         layout.setContentsMargins(20, 18, 20, 12)
-        layout.setSpacing(14)
+        layout.setSpacing(12)
 
         toolbar = QFrame()
         toolbar.setObjectName("toolbar")
         apply_card_shadow(toolbar, strength=24)
         top = QHBoxLayout(toolbar)
-        top.setContentsMargins(12, 11, 12, 11)
-        top.setSpacing(10)
+        top.setContentsMargins(12, 10, 12, 10)
+        top.setSpacing(8)
         self._search_edit = QLineEdit()
-        self._search_edit.setPlaceholderText("搜索文字或图片备注…")
+        self._search_edit.setPlaceholderText("搜索文字或图片备注…（Ctrl+F）")
         self._search_edit.setClearButtonEnabled(True)
-        self._search_edit.setFixedHeight(42)
+        self._search_edit.setFixedHeight(40)
         self._search_edit.addAction(
             make_action_icon("search", COLORS["accent"]),
             QLineEdit.ActionPosition.LeadingPosition,
         )
         self._search_edit.textChanged.connect(self._on_search_text_changed)
+        self._search_edit.installEventFilter(self)
         top.addWidget(self._search_edit, 1)
 
-        self._type_combo = QComboBox()
-        self._type_combo.addItem("全部", "all")
-        self._type_combo.addItem("文字", "text")
-        self._type_combo.addItem("图片", "image")
-        self._type_combo.setFixedHeight(42)
+        self._type_combo = ThemedComboBox()
+        self._type_combo.addItem("全部类型", "all")
+        self._type_combo.addItem("仅文字", "text")
+        self._type_combo.addItem("仅图片", "image")
+        self._type_combo.setFixedHeight(40)
         self._type_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._type_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._type_combo.currentIndexChanged.connect(lambda: self.refresh(reset_limit=True))
         top.addWidget(self._type_combo)
 
-        self._permanent_combo = QComboBox()
-        self._permanent_combo.addItem("全部", "all")
+        self._permanent_combo = ThemedComboBox()
+        self._permanent_combo.addItem("全部保存", "all")
         self._permanent_combo.addItem("仅临时", "temp")
         self._permanent_combo.addItem("仅永久", "permanent")
-        self._permanent_combo.setFixedHeight(42)
+        self._permanent_combo.setFixedHeight(40)
         self._permanent_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._permanent_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._permanent_combo.currentIndexChanged.connect(lambda: self.refresh(reset_limit=True))
         top.addWidget(self._permanent_combo)
 
-        self._record_combo = QComboBox()
+        self._record_combo = ThemedComboBox()
         for mode, label, _ in RECORD_MODE_OPTIONS:
             self._record_combo.addItem(label, mode)
-        self._record_combo.setFixedHeight(42)
+        self._record_combo.setFixedHeight(40)
         self._record_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._record_combo.view().setCursor(Qt.CursorShape.PointingHandCursor)
         self._record_combo.currentIndexChanged.connect(self._on_record_mode_changed)
         top.addWidget(self._record_combo)
-        self._update_record_ui()  # 启动时恢复上次保存的记录模式
 
         self._multi_btn = QPushButton("多选")
         self._multi_btn.setCheckable(True)
-        self._multi_btn.setFixedHeight(42)
+        self._multi_btn.setFixedHeight(40)
         self._multi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         apply_button_icon(self._multi_btn, "multi", COLORS["accent"])
         self._multi_btn.toggled.connect(self._on_multi_toggled)
         top.addWidget(self._multi_btn)
 
         self._settings_btn = QPushButton("设置")
-        self._settings_btn.setFixedHeight(42)
+        self._settings_btn.setFixedHeight(40)
         self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         apply_button_icon(self._settings_btn, "settings", COLORS["accent"])
         self._settings_btn.clicked.connect(self._open_settings)
         top.addWidget(self._settings_btn)
         layout.addWidget(toolbar)
+
+        # 非正常记录模式警示横幅（暂停 / 仅文字 / 仅图片时显示）
+        self._mode_banner = QFrame()
+        self._mode_banner.setObjectName("mode_banner")
+        banner_layout = QHBoxLayout(self._mode_banner)
+        banner_layout.setContentsMargins(14, 8, 10, 8)
+        banner_layout.setSpacing(10)
+        self._mode_banner_icon = QLabel()
+        self._mode_banner_icon.setFixedSize(18, 18)
+        self._mode_banner_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._mode_banner_label = QLabel("")
+        self._mode_banner_label.setObjectName("mode_banner_text")
+        self._mode_banner_label.setWordWrap(True)
+        self._restore_mode_btn = QPushButton("恢复正常记录")
+        self._restore_mode_btn.setObjectName("secondary")
+        self._restore_mode_btn.setFixedHeight(30)
+        self._restore_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(self._restore_mode_btn, "history", COLORS["accent"], size=14)
+        self._restore_mode_btn.clicked.connect(self.restore_normal_record_mode)
+        banner_layout.addWidget(self._mode_banner_icon)
+        banner_layout.addWidget(self._mode_banner_label, 1)
+        banner_layout.addWidget(self._restore_mode_btn)
+        self._mode_banner.hide()
+        layout.addWidget(self._mode_banner)
+
+        self._update_record_ui()  # 启动时恢复上次保存的记录模式与横幅状态
 
         self._selection_bar = QFrame()
         self._selection_bar.setObjectName("selection_bar")
@@ -163,14 +197,144 @@ class MainWindow(QMainWindow):
         self._scroll_container = QWidget()
         self._scroll_container.setObjectName("scroll_container")
         self._cards_layout = QVBoxLayout(self._scroll_container)
-        self._cards_layout.setContentsMargins(8, 6, 12, 12)
-        self._cards_layout.setSpacing(12)
+        self._cards_layout.setContentsMargins(6, 4, 10, 10)
+        self._cards_layout.setSpacing(10)
         self._cards_layout.addStretch(1)
         self._scroll.setWidget(self._scroll_container)
         layout.addWidget(self._scroll, 1)
 
         self.setCentralWidget(root)
         self.statusBar().showMessage("")
+
+    def _setup_shortcuts(self) -> None:
+        self._shortcut_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._shortcut_find.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_find.activated.connect(self.focus_search)
+
+        self._shortcut_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._shortcut_escape.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_escape.activated.connect(self.handle_escape)
+
+        self._shortcut_select_all = QShortcut(QKeySequence("Ctrl+A"), self)
+        self._shortcut_select_all.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_select_all.activated.connect(self._on_ctrl_a_shortcut)
+
+        self._shortcut_delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self)
+        self._shortcut_delete.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_delete.activated.connect(self._on_delete_shortcut)
+
+    # ---------- 键盘效率流 ----------
+
+    def focus_search(self, *, select_all: bool = True) -> None:
+        """聚焦搜索框，便于呼出窗口或按 Ctrl+F 后直接输入。"""
+        self._search_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        if select_all and self._search_edit.text():
+            self._search_edit.selectAll()
+
+    def handle_escape(self) -> None:
+        """Esc 三级回退：退出多选 → 清空搜索 → 隐藏主窗口。"""
+        if self._multi_mode:
+            self.set_multi_mode(False)
+            return
+        if self._search_edit.text():
+            self.set_search_text("", immediate=True)
+            self.focus_search(select_all=False)
+            return
+        self.hide()
+
+    def focused_item_id(self) -> int | None:
+        return self._focused_item_id
+
+    def _apply_focus_ui(self) -> None:
+        focused_card: CardWidget | None = None
+        for card in self.card_widgets():
+            is_focused = card.item_id == self._focused_item_id
+            card.set_focused(is_focused)
+            if is_focused:
+                focused_card = card
+        if focused_card is not None:
+            self._scroll.ensureWidgetVisible(focused_card, 0, 24)
+
+    def move_focus(self, delta: int) -> int | None:
+        """按方向键上下移动键盘焦点卡片。"""
+        order = self.card_ids()
+        if not order:
+            self._focused_item_id = None
+            return None
+        if self._focused_item_id not in order:
+            next_idx = 0 if delta >= 0 else len(order) - 1
+        else:
+            cur = order.index(self._focused_item_id)
+            next_idx = max(0, min(len(order) - 1, cur + delta))
+        self._focused_item_id = order[next_idx]
+        self._apply_focus_ui()
+        return self._focused_item_id
+
+    def copy_focused_item(self) -> bool:
+        """复制当前键盘焦点卡片（无焦点时默认复制第 1 条可见记录）。"""
+        order = self.card_ids()
+        if not order:
+            return False
+        target = self._focused_item_id if self._focused_item_id in order else order[0]
+        self._focused_item_id = target
+        self._apply_focus_ui()
+        return self.copy_item(target)
+
+    def select_all_visible(self) -> int:
+        """多选模式下全选当前所有可见卡片。"""
+        if not self._multi_mode:
+            return 0
+        ids = self.card_ids()
+        self._selection = set(ids)
+        self._anchor_idx = len(ids) - 1 if ids else None
+        self._apply_selection_ui()
+        return len(self._selection)
+
+    def _on_ctrl_a_shortcut(self) -> None:
+        if self._search_edit.hasFocus():
+            self._search_edit.selectAll()
+            return
+        if self._multi_mode:
+            self.select_all_visible()
+
+    def _on_delete_shortcut(self) -> None:
+        if self._search_edit.hasFocus():
+            return
+        if self._multi_mode and self._selection:
+            self.delete_selected()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._search_edit and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Down:
+                self.move_focus(1)
+                return True
+            if key == Qt.Key.Key_Up:
+                self.move_focus(-1)
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if self._search_timer.isActive():
+                    self.refresh(reset_limit=True)
+                if self.copy_focused_item():
+                    return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_Down:
+            self.move_focus(1)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Up:
+            self.move_focus(-1)
+            event.accept()
+            return
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            focus_widget = self.focusWidget()
+            if not isinstance(focus_widget, QPushButton) and self.copy_focused_item():
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     # ---------- 列表与分页 ----------
 
@@ -196,6 +360,7 @@ class MainWindow(QMainWindow):
         card.selection_changed.connect(self._on_selection_changed)
         card.set_selection_mode(self._multi_mode)
         card.set_selected(card.item_id in self._selection)
+        card.set_focused(card.item_id == self._focused_item_id)
         return card
 
     def _remove_load_more_button(self) -> None:
@@ -294,6 +459,8 @@ class MainWindow(QMainWindow):
         visible_ids = {card.item_id for card in self.card_widgets()}
         self._selection.intersection_update(visible_ids)
         self._anchor_idx = None
+        if self._focused_item_id not in visible_ids:
+            self._focused_item_id = None
         if self._multi_mode:
             self._apply_selection_ui()
 
@@ -350,6 +517,9 @@ class MainWindow(QMainWindow):
 
     def selected_ids(self) -> set[int]:
         return set(self._selection)
+
+    def mode_banner_visible(self) -> bool:
+        return not self._mode_banner.isHidden()
 
     def set_search_text(self, text: str, *, immediate: bool = True) -> None:
         self._search_edit.setText(text)
@@ -438,6 +608,8 @@ class MainWindow(QMainWindow):
         self._apply_selection_ui()
 
     def _on_card_clicked(self, item_id: int, shift_held: bool) -> None:
+        self._focused_item_id = item_id
+        self._apply_focus_ui()
         if not self._multi_mode:
             return
         order = self.card_ids()
@@ -496,18 +668,18 @@ class MainWindow(QMainWindow):
             "批量删除确认",
         )
 
+    def _prompt_note(self, current_note: str) -> tuple[str, bool]:
+        dialog = NoteEditDialog(current_note, self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        return dialog.note_text(), accepted
+
     def edit_note(self, item_id: int) -> None:
         item = self._storage.get_item(item_id)
         if not item:
             return
-        note, ok = QInputDialog.getText(
-            self,
-            "编辑备注",
-            "为这张图片添加备注（可搜索）：",
-            text=item["note"] or "",
-        )
+        note, ok = self._prompt_note(item["note"] or "")
         if ok:
-            self._storage.set_note(item_id, note.strip())
+            self._storage.set_note(item_id, note)
             self.refresh()
 
     def _show_image_preview(self, item_id: int) -> None:
@@ -542,7 +714,26 @@ class MainWindow(QMainWindow):
         settings = self._storage.settings
         settings.record_mode = self._record_combo.currentData() or "all"
         self._storage.save_settings(settings)
+        self._update_mode_banner()
         self.record_mode_changed.emit(settings.record_mode)
+
+    def _update_mode_banner(self) -> None:
+        mode = self._storage.settings.record_mode
+        message = MODE_BANNER_MESSAGES.get(mode)
+        if not message:
+            self._mode_banner.hide()
+            return
+        is_paused = mode == "paused"
+        icon_name = "pause" if is_paused else ("text" if mode == "text" else "image")
+        icon_color = COLORS["danger"] if is_paused else COLORS["pin"]
+        self._mode_banner_icon.setPixmap(make_action_icon(icon_name, icon_color).pixmap(16, 16))
+        self._mode_banner_label.setText(message)
+        self._mode_banner.setProperty("mode", mode)
+        self._mode_banner_label.setProperty("mode", mode)
+        for widget in (self._mode_banner, self._mode_banner_label):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        self._mode_banner.show()
 
     def _update_record_ui(self) -> None:
         mode = self._storage.settings.record_mode
@@ -551,6 +742,7 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self._record_combo.setCurrentIndex(index)
         self._record_combo.blockSignals(False)
+        self._update_mode_banner()
 
     def set_record_mode(self, mode: str) -> None:
         settings = self._storage.settings
@@ -559,10 +751,18 @@ class MainWindow(QMainWindow):
             self._storage.save_settings(settings)
         self._update_record_ui()
 
+    def restore_normal_record_mode(self) -> None:
+        """一键恢复「正常记录」模式并同步托盘。"""
+        if self._storage.settings.record_mode != "all":
+            self.set_record_mode("all")
+            self.record_mode_changed.emit("all")
+            self.show_toast("已恢复正常记录")
+
     def show_and_raise(self) -> None:
         self.show()
         self.raise_()
         self.activateWindow()
+        self.focus_search(select_all=True)
 
     def toggle_visible(self) -> None:
         if self.isVisible():

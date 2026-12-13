@@ -16,7 +16,7 @@ from app.icons import make_app_icon
 from app.main_window import MainWindow
 from app.single_instance import SingleInstanceGuard
 from app.storage import Storage, configure_logging
-from app.theme import APP_QSS
+from app.theme import APP_QSS, StrawberryStyle
 from app.tray import TrayIcon
 
 
@@ -36,6 +36,7 @@ def main() -> int:
     if not instance_guard.acquire():
         return 0
 
+    app.setStyle(StrawberryStyle(app.style()))
     app.setStyleSheet(APP_QSS)
     icon = make_app_icon()
     app.setWindowIcon(icon)
