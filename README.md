@@ -18,7 +18,7 @@
 
 ## 下载与使用
 
-1. 前往 [GitHub Release v1.0.0](https://github.com/asriely123/ClipboardHistory/releases/tag/v1.0.0) 下载 `ClipboardHistory-v1.0.0.exe`。
+1. 前往 [GitHub Release v1.1.0](https://github.com/asriely123/ClipboardHistory/releases/tag/v1.1.0)（或 [Releases 列表](https://github.com/asriely123/ClipboardHistory/releases)）下载 `ClipboardHistory-v1.1.0.exe`。
 2. 双击直接运行，无需安装 Python 或其他运行库。
 3. 首次运行若出现「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可（软件未购买商业数字签名，源码完全公开在本仓库）。
 4. 启动后软件默认驻留在右下角系统托盘，可通过以下方式打开主界面：
